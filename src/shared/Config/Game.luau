@@ -1,0 +1,67 @@
+--!strict
+-- 게임 전체 수치 (라운드·소음·괴물). 맵별 난이도 배율은 Config/Maps.luau
+local Game = {}
+
+Game.MIN_PLAYERS = 1 -- 혼자서도 탈출 모드 테스트 가능. 술래잡기는 TAG_MIN_PLAYERS 이상
+Game.TAG_MIN_PLAYERS = 2
+Game.INTERMISSION = 20 -- 로비 투표 시간(초)
+Game.RESULT_TIME = 8 -- 결과 화면 시간(초)
+
+-- 플레이어 이동 (스터드/초)
+Game.WALK_SPEED = 10
+Game.CROUCH_SPEED = 5
+Game.SPRINT_SPEED = 18
+
+-- 소음: 서버가 플레이어의 실제 이동 속도로 계산 (클라이언트가 보낸 값은 쓰지 않음)
+-- loudness 1 = 1스터드 거리에서 들림. 괴물은 거리 <= loudness × 맵 hearing 배율이면 들음
+Game.Noise = {
+	crouch = 8,
+	walk = 25,
+	sprint = 70,
+	land = 40, -- 점프 착지
+	door = 60,
+	pickup = 18,
+	flashlight = 15, -- 손전등 켜고 끌 때 '딸깍'
+	bottle = 80, -- 유인 병이 떨어진 자리
+	metalMultiplier = 1.5, -- 금속 바닥(Material.DiamondPlate)
+}
+Game.SILENT_STEPS_MULTIPLIER = 0.8 -- 게임패스 "Silent Steps" (발소리만, 상한 있음)
+Game.MASK_MULTIPLIER = 0.5 -- 비·발전기 소리 구역(NoiseMask 태그) 안에서는 소음 절반
+
+-- 유인 병
+Game.START_BOTTLES = 1
+Game.BOTTLE_MAX_RANGE = 70
+Game.BOTTLE_COOLDOWN = 2
+
+-- 괴물 AI (맵 배율 적용 전 기본값)
+Game.Monster = {
+	wanderSpeed = 8,
+	searchSpeed = 12,
+	chaseSpeed = 22,
+	listenTime = 2, -- 감지하면 멈춰서 귀 기울이는 시간
+	searchTime = 6, -- 마지막 소리 위치 주변을 살피는 시간
+	attackRange = 6,
+	attackWarn = 0.4, -- 공격 직전 경고 동작
+	attackCooldown = 2,
+	loseInterest = 8, -- 추격 중 이만큼 소리가 없으면 수색으로
+}
+
+-- 술래잡기 모드
+Game.Tag = {
+	roundTime = 240, -- 생존자가 이 시간 버티면 승리
+	monsterSpeed = 21,
+	monsterBlindTime = 10, -- 시작 후 괴물이 못 움직이는 시간(생존자 숨을 시간)
+	pingTime = 1.6, -- 괴물 플레이어 화면에 소리 표시가 남는 시간
+	catchRange = 7,
+	catchCooldown = 1.5,
+}
+
+-- 보상 (판이 끝날 때 서버에서 지급)
+Game.Reward = {
+	escape = 60,
+	survive = 20, -- 탈출 실패했지만 끝까지 살아남음 / 술래잡기 생존
+	fuse = 10,
+	tagMonsterPerCatch = 15,
+}
+
+return Game

@@ -1,0 +1,33 @@
+--!strict
+-- 클라이언트 진입점
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TextChatService = game:GetService("TextChatService")
+
+local Remotes = require(ReplicatedStorage.Shared.Remotes)
+local FxController = require(script.Controllers.FxController)
+local HudController = require(script.Controllers.HudController)
+local InputController = require(script.Controllers.InputController)
+local MonsterAnimController = require(script.Controllers.MonsterAnimController)
+
+FxController.init()
+HudController.init()
+InputController.init()
+MonsterAnimController.init()
+
+Remotes.event("Notify").OnClientEvent:Connect(function(text: string, color: Color3?)
+	HudController.toast(text, color)
+end)
+
+-- VIP 채팅 태그
+TextChatService.OnIncomingMessage = function(message: TextChatMessage)
+	local properties = Instance.new("TextChatMessageProperties")
+	local source = message.TextSource
+	local speaker = source and Players:GetPlayerByUserId(source.UserId)
+	if speaker and speaker:GetAttribute("VIP") then
+		properties.PrefixText = `<font color="#E2836F">[VIP]</font> {message.PrefixText}`
+	end
+	return properties
+end
+
+print("[Client] HUSHFALL 초기화 완료")

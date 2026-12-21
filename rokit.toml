@@ -1,0 +1,6 @@
+# Rokit 툴체인: `rokit install` 한 번이면 아래 도구가 설치됩니다.
+[tools]
+rojo = "rojo-rbx/rojo@7.4.4"
+wally = "UpliftGames/wally@0.3.2"
+selene = "Kampfkarren/selene@0.27.1"
+stylua = "JohnnyMorganz/StyLua@2.0.2"

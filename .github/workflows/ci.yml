@@ -1,0 +1,16 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: CompeyDev/setup-rokit@v0.1.2
+      - name: StyLua 포맷 검사
+        run: stylua --check src
+      - name: Selene 린트
+        run: selene src
+      - name: Wally 패키지 설치
+        run: wally install
+      - name: Rojo 빌드 검증
+        run: rojo build default.project.json -o build.rbxl

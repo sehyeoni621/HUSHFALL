@@ -1,0 +1,20 @@
+# Rojo 빌드 결과물 (Drive 03_빌드백업 에 보관)
+*.rbxl
+*.rbxlx
+*.rbxm
+*.rbxmx
+*.lock
+# Wally
+Packages/*
+!Packages/.gitkeep
+ServerPackages/
+DevPackages/
+sourcemap.json
+# OS / 에디터
+.DS_Store
+Thumbs.db
+# 비밀값
+.env
+*.key
+# Python 캐시
+__pycache__/

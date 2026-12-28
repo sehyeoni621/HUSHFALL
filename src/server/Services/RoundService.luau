@@ -28,6 +28,7 @@ type Round = {
 	carried: { [Player]: number },
 	pickups: { Instance },
 	gateOpen: boolean,
+	objective: string?, -- 장치를 다 켠 뒤 할 일 (Locale 키)
 	escaped: { [Player]: boolean },
 	caught: { [Player]: boolean },
 	monsterCatches: number,
@@ -122,6 +123,7 @@ local function publish(player: Player?)
 			state.fusesRequired = r.map.config.fusesRequired
 			state.carried = r.carried[target] or 0
 			state.gateOpen = r.gateOpen
+			state.objective = r.objective
 			local alive = 0
 			for p in r.participants do
 				if p:GetAttribute("Role") == "Survivor" then
@@ -214,7 +216,18 @@ local function onCaught(player: Player, monster: Model?)
 	publish(nil)
 end
 
+-- 농장에서는 퓨즈 대신 권양기 부품을 모은다
+local function itemKey(r: Round, fuse: string, part: string): string
+	return if r.map.key == "Farm" then part else fuse
+end
+
+-- position 바로 아래의 바닥에 놓는다 (2층·지하에서도)
 function RoundService.spawnFuse(r: Round, position: Vector3)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = { r.map.geometry }
+	local hit = workspace:Raycast(position + Vector3.new(0, 1.5, 0), Vector3.new(0, -30, 0), params)
+	local floorY = if hit then hit.Position.Y else position.Y
 	local fuse = Instance.new("Part")
 	fuse.Name = "Fuse"
 	fuse.Size = Vector3.new(0.8, 1.6, 0.8)
@@ -222,7 +235,7 @@ function RoundService.spawnFuse(r: Round, position: Vector3)
 	fuse.Material = Enum.Material.Metal
 	fuse.Anchored = true
 	fuse.CanCollide = false
-	fuse.CFrame = CFrame.new(position.X, r.map.floorY + 1, position.Z) * CFrame.Angles(0, 0, math.rad(80))
+	fuse.CFrame = CFrame.new(position.X, floorY + 1, position.Z) * CFrame.Angles(0, 0, math.rad(80))
 	local glow = Instance.new("PointLight")
 	glow.Range = 6
 	glow.Brightness = 0.6
@@ -232,7 +245,7 @@ function RoundService.spawnFuse(r: Round, position: Vector3)
 	prompt.ActionText = "Pick up"
 	prompt.ObjectText = "Fuse"
 	prompt:SetAttribute("ActionKey", "prompt.pickup")
-	prompt:SetAttribute("ObjectKey", "prompt.fuse")
+	prompt:SetAttribute("ObjectKey", itemKey(r, "prompt.fuse", "prompt.part"))
 	prompt.HoldDuration = 0.6
 	prompt.MaxActivationDistance = 8
 	prompt.RequiresLineOfSight = false
@@ -245,25 +258,216 @@ function RoundService.spawnFuse(r: Round, position: Vector3)
 		r.carried[player] = (r.carried[player] or 0) + 1
 		NoiseService.emit({ position = position, loudness = Game.Noise.pickup, source = player, kind = "pickup" })
 		effectRemote:FireClient(player, "FusePickup", position)
-		notify(player, "notify.fusePicked", nil, Color3.fromRGB(255, 214, 120))
+		notify(player, itemKey(r, "notify.fusePicked", "notify.partPicked"), nil, Color3.fromRGB(255, 214, 120))
 		publish(nil)
 	end)
 	fuse.Parent = r.map.folder
 	table.insert(r.pickups, fuse)
 end
 
-local function openGate(r: Round)
+-- 탈출문 열기. soundAt: 괴물이 달려올 자리
+local function openGate(r: Round, soundAt: Vector3)
 	r.gateOpen = true
-	r.map.gate.Transparency = 0.85
-	r.map.gate.CanCollide = false
-	local light = r.map.exitZone:FindFirstChildOfClass("PointLight")
-	if light then
-		light.Brightness = 2
+	r.objective = nil
+	for _, door in r.map.exitDoors do
+		WorldService.openDoor(door, Game.Mission.exitDoorTime)
 	end
+	WorldService.setExitLight(r.map, true)
 	-- 문이 열리는 소리는 맵 전체에 들린다
-	NoiseService.emit({ position = r.map.gate.Position, loudness = 400, source = nil, kind = "gate" })
-	effectRemote:FireAllClients("GateOpen", r.map.gate.Position)
+	NoiseService.emit({ position = soundAt, loudness = 400, source = nil, kind = "gate", unmasked = true })
+	effectRemote:FireAllClients("GateOpen", r.map.exitZone.Position)
 	notify(nil, "notify.gateOpen", nil, Color3.fromRGB(200, 230, 255))
+end
+
+local function addPrompt(
+	r: Round,
+	parent: BasePart,
+	actionKey: string,
+	objectKey: string,
+	hold: number
+): ProximityPrompt
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = Locale.get("en", actionKey)
+	prompt.ObjectText = Locale.get("en", objectKey)
+	prompt:SetAttribute("ActionKey", actionKey)
+	prompt:SetAttribute("ObjectKey", objectKey)
+	prompt.HoldDuration = hold
+	prompt.MaxActivationDistance = 9
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = parent
+	table.insert(r.pickups, prompt)
+	return prompt
+end
+
+-- 공장: 발전기 3대가 다 돌면 지하로 가는 문이 열리고, 펌프실 차단기를 내려야 탈출문이 열린다
+local function startBreaker(r: Round, breaker: BasePart)
+	r.objective = "hud.breaker"
+	for _, door in r.map.innerDoors do
+		WorldService.openDoor(door, Game.Mission.innerDoorTime)
+		NoiseService.emit({
+			position = door.closed[1].Position,
+			loudness = 150,
+			source = nil,
+			kind = "gate",
+			unmasked = true,
+		})
+	end
+	WorldService.addLatePatrol(r.map)
+	notify(nil, "notify.breaker", nil, Color3.fromRGB(200, 230, 255))
+	local prompt = addPrompt(r, breaker, "prompt.pull", "prompt.breaker", Game.Mission.breakerHold)
+	prompt.Triggered:Connect(function(player)
+		if round ~= r or player:GetAttribute("Role") ~= "Survivor" or r.gateOpen then
+			return
+		end
+		prompt.Enabled = false
+		WorldService.setBreaker(r.map, true)
+		openGate(r, breaker.Position)
+		publish(nil)
+	end)
+end
+
+-- 농장: 권양기가 도는 동안 문이 천천히 올라간다. 도는 소리가 괴물을 계속 부른다
+local function startWinch(r: Round, winch: BasePart)
+	r.objective = "hud.winch"
+	notify(nil, "notify.winch", { seconds = Game.Mission.winchTime }, Color3.fromRGB(255, 150, 120))
+	for _, door in r.map.exitDoors do
+		WorldService.openDoor(door, Game.Mission.winchTime)
+	end
+	task.spawn(function()
+		local doneAt = os.clock() + Game.Mission.winchTime
+		while round == r and phase == "Playing" and os.clock() < doneAt do
+			NoiseService.emit({
+				position = winch.Position,
+				loudness = 400,
+				source = nil,
+				kind = "winch",
+				unmasked = true,
+			})
+			-- 귀 기울이는 시간(listenTime)보다 자주 나야 괴물이 멈춰 서지 않고 달려온다
+			task.wait(1.5)
+		end
+		if round == r and phase == "Playing" then
+			openGate(r, r.map.exitZone.Position)
+			publish(nil)
+		end
+	end)
+end
+
+local function setupStation(r: Round, station: WorldService.Station)
+	local prompt = addPrompt(
+		r,
+		station.panel,
+		itemKey(r, "prompt.insert", "prompt.insertPart"),
+		itemKey(r, "prompt.generator", "prompt.winch"),
+		1.2
+	)
+	prompt.Triggered:Connect(function(player)
+		local carried = r.carried[player] or 0
+		local room = station.slots - station.inserted
+		if round ~= r or player:GetAttribute("Role") ~= "Survivor" or carried <= 0 or room <= 0 then
+			return
+		end
+		local count = math.min(carried, room)
+		r.carried[player] = carried - count
+		r.fusesInserted += count
+		WorldService.setStation(station, station.inserted + count)
+		reward(player, Game.Reward.fuse * count)
+		local position = station.panel.Position
+		local running = station.inserted >= station.slots
+		NoiseService.emit({
+			position = position,
+			-- 장치가 살아나는 순간의 굉음은 멀리까지 들린다
+			loudness = if running then Game.Noise.machineStart else Game.Noise.door,
+			source = player,
+			kind = "insert",
+			unmasked = running,
+		})
+		effectRemote:FireAllClients("FuseInsert", position)
+		notify(
+			nil,
+			itemKey(r, "notify.fuseInserted", "notify.partInserted"),
+			{ inserted = r.fusesInserted, required = r.map.config.fusesRequired },
+			Color3.fromRGB(255, 214, 120)
+		)
+		if running then
+			prompt.Enabled = false
+		end
+		if r.fusesInserted >= r.map.config.fusesRequired then
+			local breaker = r.map.breaker
+			if breaker then
+				startBreaker(r, breaker)
+			else
+				startWinch(r, station.panel)
+			end
+		end
+		publish(nil)
+	end)
+end
+
+local function escape(r: Round, player: Player)
+	r.escaped[player] = true
+	setRole(player, "Escaped")
+	reward(player, Game.Reward.escape)
+	local data = DataService.get(player)
+	if data then
+		data.escapes += 1
+		DataService.markChanged(player)
+	end
+	notify(nil, "notify.escaped", { player = player.DisplayName }, Color3.fromRGB(170, 230, 255))
+	teleport(player, WorldService.lobbySpawn())
+	publish(nil)
+end
+
+local function inBox(point: Vector3, low: Vector3, high: Vector3): boolean
+	return point.X >= low.X
+		and point.X <= high.X
+		and point.Y >= low.Y
+		and point.Y <= high.Y
+		and point.Z >= low.Z
+		and point.Z <= high.Z
+end
+
+-- 괴물 팔이 닿지 않는 틈에 오래 있으면 소리가 나고, 나올 때까지 괴물의 팔이 더 멀리 닿는다
+local function watchSafeZones(r: Round)
+	local since: { [Player]: number } = {}
+	while round == r and phase == "Playing" do
+		for player in r.participants do
+			local root = rootOf(player)
+			local hidden = false
+			if root and player:GetAttribute("Role") == "Survivor" then
+				for _, zone in r.map.safeZones do
+					if inBox(root.Position, zone[1], zone[2]) then
+						hidden = true
+						break
+					end
+				end
+			end
+			if not hidden or not root then
+				since[player] = nil
+				player:SetAttribute("Exposed", nil)
+				continue
+			end
+			since[player] = since[player] or os.clock()
+			if os.clock() - since[player] > Game.HideLimit.time then
+				if not player:GetAttribute("Exposed") then
+					player:SetAttribute("Exposed", true)
+					notify(player, "notify.exposed", nil, Color3.fromRGB(255, 110, 100))
+				end
+				-- 같은 자리에서 계속 버티면 같은 간격으로 다시 소리가 난다
+				since[player] = os.clock() - Game.HideLimit.time + Game.HideLimit.every
+				NoiseService.emit({
+					position = root.Position,
+					loudness = Game.HideLimit.loudness,
+					source = player,
+					kind = "creak",
+				})
+			end
+		end
+		task.wait(0.5)
+	end
+	for player in r.participants do
+		player:SetAttribute("Exposed", nil)
+	end
 end
 
 local function setupEscape(r: Round)
@@ -272,65 +476,26 @@ local function setupEscape(r: Round)
 		local spot = table.remove(spots, math.random(1, #spots)) :: Vector3
 		RoundService.spawnFuse(r, spot)
 	end
+	for _, station in r.map.stations do
+		setupStation(r, station)
+	end
 
-	local prompt = Instance.new("ProximityPrompt")
-	prompt.Name = "InsertPrompt"
-	prompt.ActionText = "Insert fuse"
-	prompt.ObjectText = "Generator"
-	prompt:SetAttribute("ActionKey", "prompt.insert")
-	prompt:SetAttribute("ObjectKey", "prompt.generator")
-	prompt.HoldDuration = 1.2
-	prompt.MaxActivationDistance = 9
-	prompt.RequiresLineOfSight = false
-	prompt.Parent = r.map.generator
-	table.insert(r.pickups, prompt)
-	prompt.Triggered:Connect(function(player)
-		local carried = r.carried[player] or 0
-		if round ~= r or player:GetAttribute("Role") ~= "Survivor" or carried <= 0 or r.gateOpen then
-			return
-		end
-		r.carried[player] = 0
-		r.fusesInserted += carried
-		reward(player, Game.Reward.fuse * carried)
-		NoiseService.emit({
-			position = r.map.generator.Position,
-			loudness = Game.Noise.door,
-			source = player,
-			kind = "insert",
-		})
-		effectRemote:FireAllClients("FuseInsert", r.map.generator.Position)
-		notify(
-			nil,
-			"notify.fuseInserted",
-			{ inserted = r.fusesInserted, required = r.map.config.fusesRequired },
-			Color3.fromRGB(255, 214, 120)
-		)
-		if r.fusesInserted >= r.map.config.fusesRequired then
-			openGate(r)
-		end
-		publish(nil)
-	end)
-
-	local touch = r.map.exitZone.Touched:Connect(function(hit)
-		if round ~= r or not r.gateOpen then
-			return
-		end
-		local player = hit.Parent and Players:GetPlayerFromCharacter(hit.Parent :: Model)
-		if player and player:GetAttribute("Role") == "Survivor" then
-			r.escaped[player] = true
-			setRole(player, "Escaped")
-			reward(player, Game.Reward.escape)
-			local data = DataService.get(player)
-			if data then
-				data.escapes += 1
-				DataService.markChanged(player)
+	-- 문 앞에서 기다리던 사람도 나갈 수 있도록 닿는 순간이 아니라 위치로 확인한다
+	task.spawn(function()
+		local zone = r.map.exitZone
+		local low, high = zone.Position - zone.Size / 2, zone.Position + zone.Size / 2
+		while round == r and phase ~= "Results" do
+			if r.gateOpen then
+				for player in r.participants do
+					local root = rootOf(player)
+					if root and player:GetAttribute("Role") == "Survivor" and inBox(root.Position, low, high) then
+						escape(r, player)
+					end
+				end
 			end
-			notify(nil, "notify.escaped", { player = player.DisplayName }, Color3.fromRGB(170, 230, 255))
-			teleport(player, WorldService.lobbySpawn())
-			publish(nil)
+			task.wait(0.2)
 		end
 	end)
-	table.insert(r.pickups, touch :: any)
 
 	task.delay(5, function()
 		if round == r then
@@ -352,6 +517,7 @@ local function startRound(mapKey: string, mode: string)
 		carried = {},
 		pickups = {},
 		gateOpen = false,
+		objective = nil,
 		escaped = {},
 		caught = {},
 		monsterCatches = 0,
@@ -359,12 +525,7 @@ local function startRound(mapKey: string, mode: string)
 		sceneUntil = 0,
 	}
 	round = r
-	map.gate.Transparency = 0
-	map.gate.CanCollide = true
-	local exitLight = map.exitZone:FindFirstChildOfClass("PointLight")
-	if exitLight then
-		exitLight.Brightness = 0
-	end
+	WorldService.resetMap(map)
 	WorldService.applyLighting(map.config)
 
 	local players = {}
@@ -397,7 +558,7 @@ local function startRound(mapKey: string, mode: string)
 	else
 		phaseEndsAt = os.clock() + map.config.roundTime
 		setupEscape(r)
-		notify(nil, "notify.escapeStart", {
+		notify(nil, itemKey(r, "notify.escapeStart", "notify.escapeStartFarm"), {
 			map = `@map.{map.key}.name`,
 			difficulty = `@difficulty.{map.config.difficulty}`,
 			count = map.config.fusesRequired,
@@ -405,6 +566,7 @@ local function startRound(mapKey: string, mode: string)
 	end
 	r.endsAt = phaseEndsAt
 	phase = "Playing"
+	task.spawn(watchSafeZones, r)
 	publish(nil)
 end
 
@@ -477,8 +639,7 @@ local function endRound(reason: string)
 			item:Destroy()
 		end
 	end
-	r.map.gate.Transparency = 0
-	r.map.gate.CanCollide = true
+	WorldService.resetMap(r.map)
 	for player in r.participants do
 		if player.Parent == Players then
 			sendToLobby(player)
@@ -543,6 +704,10 @@ function RoundService.init()
 		local r = round
 		if r then
 			r.participants[player] = nil
+			-- 들고 나간 퓨즈가 사라지면 남은 사람이 탈출할 수 없다: 시작 지점에 돌려놓는다
+			for _ = 1, r.carried[player] or 0 do
+				RoundService.spawnFuse(r, r.map.spawn.Position + Vector3.new(math.random(-4, 4), 0, math.random(-4, 4)))
+			end
 			r.carried[player] = nil
 		end
 	end)

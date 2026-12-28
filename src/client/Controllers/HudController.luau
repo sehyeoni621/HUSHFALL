@@ -75,8 +75,10 @@ local function objectiveText(state: { [string]: any }, role: string, timeLeft: n
 		return t("hud.taken")
 	elseif state.gateOpen then
 		return t("hud.gateOpen")
+	elseif state.objective then
+		return t(state.objective)
 	end
-	return t("hud.fuses", {
+	return t(if state.map == "Farm" then "hud.parts" else "hud.fuses", {
 		inserted = state.fusesInserted or 0,
 		required = state.fusesRequired or 0,
 		carried = state.carried or 0,

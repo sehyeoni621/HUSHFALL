@@ -1,6 +1,6 @@
 --!strict
 -- 탈출 모드의 AI 괴물. 상태: Wander(배회) → Listen(감지) → Search(수색) → Chase(추격) → AttackWarn/Attack
--- 소리만 듣는다: 소리를 안 내고 가만히 있는 플레이어는 바로 옆에 있어도 부딪히기 전엔 모른다
+-- 소리를 듣고 쫓는다: 소리를 안 내고 가만히 있으면 부딪히기 전엔 모른다. 농장에서는 앞도 본다 (맵 설정 sightRange)
 local CollectionService = game:GetService("CollectionService")
 local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
@@ -11,6 +11,7 @@ local MonsterModel = require(ReplicatedStorage.Shared.MonsterModel)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local NoiseService = require(script.Parent.NoiseService)
 local WorldService = require(script.Parent.WorldService)
+local MapBuilder = require(script.Parent.Parent.MapBuilder)
 
 type Monster = {
 	model: Model,
@@ -27,6 +28,8 @@ type Monster = {
 	pathAt: number,
 	pauseAt: number, -- 배회 중 다음에 멈춰 설 때
 	pauseUntil: number,
+	speed: number,
+	sawAt: number,
 }
 
 local MonsterService = {}
@@ -62,7 +65,8 @@ local function setState(monster: Monster, state: string)
 		elseif state == "Search" then speeds.searchSpeed
 		elseif state == "Wander" then speeds.wanderSpeed
 		else 0
-	monster.humanoid.WalkSpeed = speed * multiplier
+	monster.speed = speed * multiplier
+	monster.humanoid.WalkSpeed = monster.speed
 	if speed == 0 then
 		monster.humanoid:MoveTo(monster.root.Position)
 	end
@@ -99,6 +103,33 @@ local function rootOf(player: Player): BasePart?
 	return if root and root:IsA("BasePart") then root else nil
 end
 
+local function findPath(from: Vector3, goal: Vector3): { PathWaypoint }?
+	local path = PathfindingService:CreatePath({
+		AgentRadius = math.round(MonsterModel.BODY_RADIUS),
+		AgentHeight = 9.5,
+		AgentCanJump = false,
+		WaypointSpacing = 6,
+		Costs = { [MapBuilder.CORN_LABEL] = 1 / Game.Monster.cornSpeed },
+	})
+	local ok = pcall(function()
+		path:ComputeAsync(from, goal)
+	end)
+	return if ok and path.Status == Enum.PathStatus.Success then path:GetWaypoints() else nil
+end
+
+-- 기계 속이나 좁은 틈처럼 몸이 못 들어가는 자리로 갈 때: 그 자리에서 가장 가까운 순찰 지점
+local function nearestPatrol(goal: Vector3): Vector3?
+	local best: Vector3? = nil
+	local bestDistance = math.huge
+	for _, point in if currentMap then currentMap.patrol else {} do
+		local distance = (point - goal).Magnitude
+		if distance < bestDistance then
+			best, bestDistance = point, distance
+		end
+	end
+	return best
+end
+
 -- 길찾기: 목표가 바뀌었거나 오래됐으면 경로를 다시 계산하고, 한 칸씩 이동
 local function moveToward(monster: Monster, goal: Vector3, repathEvery: number): boolean
 	local now = os.clock()
@@ -106,22 +137,13 @@ local function moveToward(monster: Monster, goal: Vector3, repathEvery: number):
 	if goalChanged or now - monster.pathAt > repathEvery then
 		monster.pathGoal = goal
 		monster.pathAt = now
-		local path = PathfindingService:CreatePath({
-			AgentRadius = math.round(MonsterModel.BODY_RADIUS),
-			AgentHeight = 9.5,
-			AgentCanJump = false,
-			WaypointSpacing = 6,
-		})
-		local ok = pcall(function()
-			path:ComputeAsync(monster.root.Position, goal)
-		end)
-		if ok and path.Status == Enum.PathStatus.Success then
-			monster.waypoints = path:GetWaypoints()
-			monster.waypointIndex = math.min(2, #monster.waypoints)
-		else
-			monster.waypoints = {}
-			monster.humanoid:MoveTo(goal)
+		local waypoints = findPath(monster.root.Position, goal)
+		if not waypoints then
+			local near = nearestPatrol(goal)
+			waypoints = if near then findPath(monster.root.Position, near) else nil
 		end
+		monster.waypoints = waypoints or {}
+		monster.waypointIndex = math.min(2, #monster.waypoints)
 	end
 	local waypoint = monster.waypoints[monster.waypointIndex]
 	if waypoint then
@@ -133,6 +155,10 @@ local function moveToward(monster: Monster, goal: Vector3, repathEvery: number):
 		if waypoint then
 			monster.humanoid:MoveTo(waypoint.Position)
 		end
+	end
+	if not waypoint then
+		-- 길이 끝났거나 없으면 남은 거리는 곧장 다가간다
+		monster.humanoid:MoveTo(goal)
 	end
 	local flatGoal = Vector3.new(goal.X, monster.root.Position.Y, goal.Z)
 	return (flatGoal - monster.root.Position).Magnitude < ARRIVE_RANGE
@@ -150,6 +176,62 @@ local function hear(monster: Monster, position: Vector3)
 		-- 귀 기울이는 중에 또 들리면 바로 추격
 		setState(monster, "Chase")
 	end
+end
+
+-- 좁은 틈에 너무 오래 숨은 플레이어에게는 팔이 더 멀리 닿는다 (RoundService 가 Exposed 를 붙인다)
+local function attackRange(player: Player): number
+	return Game.Monster.attackRange + (if player:GetAttribute("Exposed") then Game.HideLimit.reach else 0)
+end
+
+-- 몸 한가운데가 옥수수 속이면 느려진다
+local function inCorn(monster: Monster): boolean
+	local map = currentMap
+	if not map then
+		return false
+	end
+	local position = monster.root.Position
+	for _, hedge in map.corn do
+		local offset = hedge.CFrame:PointToObjectSpace(position)
+		if math.abs(offset.X) <= hedge.Size.X / 2 and math.abs(offset.Z) <= hedge.Size.Z / 2 then
+			return true
+		end
+	end
+	return false
+end
+
+local sightParams = RaycastParams.new()
+sightParams.FilterType = Enum.RaycastFilterType.Include
+
+-- 앞에 보이는 가장 가까운 생존자. 벽·건초·옥수수가 시야를 가린다
+local function look(monster: Monster): Player?
+	local map = currentMap
+	if not map or map.config.sightRange <= 0 then
+		return nil
+	end
+	sightParams.FilterDescendantsInstances = { map.geometry }
+	local eye = monster.root.Position + Vector3.new(0, 3, 0)
+	local forward = monster.root.CFrame.LookVector
+	local best: Player? = nil
+	local bestDistance = math.huge
+	for _, player in survivors() do
+		local root = rootOf(player)
+		if not root then
+			continue
+		end
+		local offset = root.Position - eye
+		local distance = offset.Magnitude
+		local range = map.config.sightRange * (if player:GetAttribute("Crouching") then Game.Monster.sightCrouch else 1)
+		if distance > range or distance >= bestDistance then
+			continue
+		end
+		if math.deg(forward:Angle(offset * Vector3.new(1, 0, 1))) > Game.Monster.sightAngle / 2 then
+			continue
+		end
+		if not workspace:Raycast(eye, offset, sightParams) then
+			best, bestDistance = player, distance
+		end
+	end
+	return best
 end
 
 local function attack(monster: Monster, player: Player)
@@ -170,7 +252,7 @@ local function attack(monster: Monster, player: Player)
 	if
 		root
 		and player:GetAttribute("Role") == "Survivor"
-		and (root.Position - monster.root.Position).Magnitude <= Game.Monster.attackRange + 3
+		and (root.Position - monster.root.Position).Magnitude <= attackRange(player) + 3
 	then
 		if catchCallback then
 			caught = true
@@ -195,7 +277,7 @@ local function tryCatch(monster: Monster): boolean
 		local root = rootOf(player)
 		if root and math.abs(root.Position.Y - monster.root.Position.Y) < 12 then
 			local distance = (root.Position - monster.root.Position).Magnitude
-			if distance <= BUMP_RANGE + 2 or (hunting and distance <= Game.Monster.attackRange) then
+			if distance <= BUMP_RANGE + 2 or (hunting and distance <= attackRange(player)) then
 				task.spawn(attack, monster, player)
 				return true
 			end
@@ -228,6 +310,18 @@ local function think(monster: Monster)
 	end
 	if tryCatch(monster) then
 		return
+	end
+	if monster.speed > 0 then
+		monster.humanoid.WalkSpeed = monster.speed * (if inCorn(monster) then Game.Monster.cornSpeed else 1)
+	end
+	if now - monster.sawAt > Game.Monster.sightEvery then
+		local seen = look(monster)
+		local root = if seen then rootOf(seen) else nil
+		if root then
+			monster.sawAt = now
+			hear(monster, root.Position)
+			return
+		end
 	end
 	if state == "Idle" then
 		if elapsed > 1.5 then
@@ -306,6 +400,8 @@ function MonsterService.spawn(map: WorldService.MapInfo, count: number, onCatch:
 			pathAt = 0,
 			pauseAt = os.clock() + 4,
 			pauseUntil = 0,
+			speed = 0,
+			sawAt = 0,
 		}
 		setState(monster, "Idle")
 		table.insert(monsters, monster)

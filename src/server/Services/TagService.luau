@@ -68,6 +68,11 @@ local function setMorphState(state: string, mouth: number)
 	end
 end
 
+-- 좁은 틈에 너무 오래 숨으면 더 멀리서도 잡힌다 (RoundService 가 Exposed 를 붙인다)
+local function catchRange(player: Player): number
+	return Game.Tag.catchRange + (if player:GetAttribute("Exposed") then Game.HideLimit.reach else 0)
+end
+
 function TagService.monster(): Player?
 	return monsterPlayer
 end
@@ -117,7 +122,7 @@ function TagService.start(players: { Player }, onCatch: (Player, Model?) -> ()):
 					continue
 				end
 				local root = rootOf(player)
-				if root and (root.Position - monsterRoot.Position).Magnitude <= Game.Tag.catchRange then
+				if root and (root.Position - monsterRoot.Position).Magnitude <= catchRange(player) then
 					lastCatch = now
 					-- 잡아먹는 동안은 희생자를 보고 멈춰 선다
 					local target = Vector3.new(root.Position.X, monsterRoot.Position.Y, root.Position.Z)

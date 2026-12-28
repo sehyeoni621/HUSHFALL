@@ -21,6 +21,7 @@ MonsterModel.BODY_RADIUS = MonsterModel.BASE_BODY_RADIUS * MonsterModel.SCALE
 -- 원기둥은 맵(WORLD_GROUP)에만 막히고 플레이어는 밀지 않는다 (WorldService 가 그룹을 등록)
 MonsterModel.BODY_GROUP = "MonsterBody"
 MonsterModel.WORLD_GROUP = "World"
+MonsterModel.ROOT_GROUP = "MonsterRoot" -- AI 괴물의 발. 바닥·플레이어와 부딪히고 옥수수만 통과한다
 
 local SKIN = Color3.fromRGB(74, 31, 27)
 local SHADE = Color3.fromRGB(42, 20, 17)
@@ -331,6 +332,9 @@ function MonsterModel.build(withHumanoid: boolean): Model
 	root.CanCollide = withHumanoid
 	root.CanQuery = false
 	root.CanTouch = withHumanoid
+	if withHumanoid then
+		root.CollisionGroup = MonsterModel.ROOT_GROUP
+	end
 	root.Parent = model
 	model.PrimaryPart = root
 

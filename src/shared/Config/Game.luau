@@ -23,10 +23,27 @@ Game.Noise = {
 	pickup = 18,
 	flashlight = 15, -- 손전등 켜고 끌 때 '딸깍'
 	bottle = 80, -- 유인 병이 떨어진 자리
+	machineStart = 140, -- 발전기·권양기가 켜지는 순간
 	metalMultiplier = 1.5, -- 금속 바닥(Material.DiamondPlate)
 }
 Game.SILENT_STEPS_MULTIPLIER = 0.8 -- 게임패스 "Silent Steps" (발소리만, 상한 있음)
 Game.MASK_MULTIPLIER = 0.5 -- 비·발전기 소리 구역(NoiseMask 태그) 안에서는 소음 절반
+
+-- 탈출 임무 (초)
+Game.Mission = {
+	innerDoorTime = 3, -- 공장 지하 셔터가 올라가는 시간
+	breakerHold = 4, -- 펌프실 차단기를 누르고 있어야 하는 시간
+	exitDoorTime = 3,
+	winchTime = 25, -- 농장 권양기가 탈출문을 여는 시간
+}
+
+-- 괴물이 못 들어오는 틈에 오래 숨는 것 방지
+Game.HideLimit = {
+	time = 12, -- 이만큼 머물면 들킨다
+	every = 6, -- 그 뒤로 소리가 나는 간격
+	loudness = 60,
+	reach = 20, -- 들킨 동안 괴물 공격 거리에 더해지는 값
+}
 
 -- 유인 병
 Game.START_BOTTLES = 1
@@ -44,6 +61,11 @@ Game.Monster = {
 	attackWarn = 0.4, -- 공격 직전 경고 동작
 	attackCooldown = 2,
 	loseInterest = 8, -- 추격 중 이만큼 소리가 없으면 수색으로
+	cornSpeed = 0.6, -- 옥수수를 헤치고 갈 때 속도 배율
+	-- 시각: 맵 설정의 sightRange 가 0 보다 클 때만 쓴다
+	sightAngle = 90,
+	sightCrouch = 0.6, -- 웅크리면 보이는 거리 배율
+	sightEvery = 0.7, -- 눈에 띈 뒤 다시 확인하는 간격 (처음 띄었을 때 숨을 틈)
 }
 
 -- 술래잡기 모드

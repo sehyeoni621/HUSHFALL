@@ -1,94 +1,50 @@
 --!strict
--- 로비와 맵 2종을 코드로 생성 (Studio 에서 따로 만들 것 없음)
--- 맵은 글자 격자로 정의: 한 칸 = CELL 스터드
---   # 벽   . 바닥   S 플레이어 시작   M 괴물 시작   F 퓨즈 후보   G 발전기   E 탈출문
---   (E 는 맨 아랫줄 가장자리에 둘 것: 문 바로 위 칸이 바닥이어야 함)
---   L 천장 전등   C 나무 상자   B 병상   D 금속 바닥(소리 1.5배)   W 물웅덩이(소리 1.3배)
---   R 비 새는 구역(소리 절반)
+-- 로비와 맵 2종(폐공장·폐농장)을 코드로 생성 (Studio 에서 따로 만들 것 없음)
+-- 배치는 MapData, 파트 생성은 MapBuilder, 여기서는 문·장치·조명처럼 판마다 바뀌는 것을 다룬다
 local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
 local PhysicsService = game:GetService("PhysicsService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 
 local Maps = require(ReplicatedStorage.Shared.Config.Maps)
 local MonsterModel = require(ReplicatedStorage.Shared.MonsterModel)
+local MapBuilder = require(script.Parent.Parent.MapBuilder)
+local MapData = script.Parent.Parent.MapData
+
+-- 퓨즈·부품을 넣는 장치. 공장은 발전기 3대(하나씩), 농장은 권양기 1대(3개)
+export type Station = { panel: BasePart, lamp: BasePart, slots: number, inserted: number, humRadius: number }
+export type Door = { parts: { BasePart }, closed: { CFrame }, lift: number }
 
 export type MapInfo = {
 	key: string,
 	config: Maps.MapConfig,
 	folder: Folder,
+	geometry: Folder,
 	spawn: CFrame,
 	monsterSpawns: { Vector3 },
 	fuseSpots: { Vector3 },
 	patrol: { Vector3 },
-	generator: BasePart,
-	gate: BasePart,
+	patrolLate: { Vector3 }, -- 지하 문이 열린 뒤 더해지는 순찰 지점
+	safeZones: { { Vector3 } },
+	corn: { BasePart },
+	stations: { Station },
+	breaker: BasePart?, -- 있으면 장치를 다 켠 뒤 차단기까지 내려야 탈출문이 열린다
+	breakerLamp: BasePart?,
+	innerDoors: { Door }, -- 장치를 다 켜면 열리는 문
+	exitDoors: { Door }, -- 탈출문
 	exitZone: BasePart,
-	floorY: number,
 }
 
 local WorldService = {}
 
-local CELL = 12
--- 벽을 칸보다 얇게 만들어 복도와 문을 넓힌다: 한 칸 복도의 실제 폭 = CELL + WALL_INSET * 2
-local WALL_INSET = 2.5
-local OPENING = CELL + WALL_INSET * 2
-local WALL_THICK = CELL - WALL_INSET * 2
+local ORIGINS = {
+	Factory = Vector3.new(1000, 40, 0),
+	Farm = Vector3.new(3000, 0, 0),
+} :: { [string]: Vector3 }
 
-local LAYOUTS = {
-	Mill = {
-		origin = Vector3.new(1000, 0, 0),
-		height = 22,
-		grid = [[
-######################
-#S...#.....F....#....#
-#....#..C.......#.F..#
-#.L..#....L..C..#..L.#
-#...............M....#
-##.###...######.##.###
-#F...#...#RRRR#......#
-#..C.....#RRRR#..C...#
-#.L......#RLRR#...L..#
-#....#...#RRRR#......#
-##.######.....###.####
-#.........L........M.#
-#.F..C...####........#
-#....L...#G..#..C.F.L#
-#........#...........#
-#############E########]],
-		floorColor = Color3.fromRGB(46, 42, 40),
-		floorMaterial = Enum.Material.Concrete,
-		wallColor = Color3.fromRGB(58, 44, 40),
-		wallMaterial = Enum.Material.Brick,
-		lightColor = Color3.fromRGB(255, 120, 90),
-	},
-	Ward = {
-		origin = Vector3.new(2000, 0, 0),
-		height = 16,
-		grid = [[
-##########################
-#S..#.....#DDDDD#....F#..#
-#...#.F.L.#D#D#D#.L...#..#
-#.L.......#DDLDD#.....D..#
-#...#.....#D#D#D#.....#.F#
-##D######D###D######D##D##
-#DDDD#WWWW#.......#DDDDDD#
-#D#FD#WLWW#.B.B.B.#D#M#DD#
-#DDLD#WWWW#.......#DD.LDD#
-#D#D###D###.B.L.B.#D#D#DF#
-#DDDDDDDDDD.......DDDDDDD#
-######D######D########D###
-#F...L#.....#M..#G..#....#
-#.....D..B..D...D...#..L.#
-#..B..#..L..#.F.#...D....#
-####################E#####]],
-		floorColor = Color3.fromRGB(62, 66, 64),
-		floorMaterial = Enum.Material.Slate,
-		wallColor = Color3.fromRGB(74, 80, 76),
-		wallMaterial = Enum.Material.Plaster,
-		lightColor = Color3.fromRGB(150, 220, 200),
-	},
-} :: { [string]: any }
+local LAMP_OFF = Color3.fromRGB(255, 40, 24)
+local LAMP_ON = Color3.fromRGB(80, 255, 130)
 
 local maps: { [string]: MapInfo } = {}
 local lobbySpawn = CFrame.new(0, 4, 0)
@@ -115,352 +71,198 @@ local function block(
 	return part
 end
 
-local function splitRows(grid: string): { string }
-	local rows = {}
-	for line in string.gmatch(grid, "[^\n]+") do
-		table.insert(rows, line)
+local function door(parts: { BasePart }, lift: number): Door
+	local closed = {}
+	for _, part in parts do
+		table.insert(closed, part.CFrame)
 	end
-	return rows
+	return { parts = parts, closed = closed, lift = lift }
 end
 
--- 같은 줄에서 이어지는 칸을 하나의 파트로 합쳐 파트 수를 줄임
-local function forRuns(
-	rows: { string },
-	match: (string) -> boolean,
-	callback: (y: number, x0: number, x1: number) -> ()
-)
-	for y, row in rows do
-		local start: number? = nil
-		for x = 1, #row + 1 do
-			local char = string.sub(row, x, x)
-			local hit = x <= #row and match(char)
-			if hit and not start then
-				start = x
-			elseif not hit and start then
-				callback(y, start, x - 1)
-				start = nil
-			end
-		end
+local function moveAll(origin: Vector3, points: { Vector3 }): { Vector3 }
+	local moved = {}
+	for _, point in points do
+		table.insert(moved, origin + point)
 	end
-end
-
-local function cellCenter(origin: Vector3, x: number, y: number, height: number): Vector3
-	return origin + Vector3.new((x - 1) * CELL + CELL / 2, height, (y - 1) * CELL + CELL / 2)
-end
-
-local function isWall(rows: { string }, x: number, y: number): boolean
-	local row = rows[y]
-	return row ~= nil and string.sub(row, x, x) == "#"
-end
-
--- 옆 칸이 벽이면 그 벽에 딱 붙인다 (괴물이 못 들어가는 틈에 숨는 것 방지)
-local function snapToWalls(rows: { string }, x: number, y: number, size: Vector3): Vector3
-	local gap = CELL / 2 + WALL_INSET
-	local dx = if isWall(rows, x - 1, y) then size.X / 2 - gap elseif isWall(rows, x + 1, y) then gap - size.X / 2 else 0
-	local dz = if isWall(rows, x, y - 1) then size.Z / 2 - gap elseif isWall(rows, x, y + 1) then gap - size.Z / 2 else 0
-	return Vector3.new(dx, 0, dz)
-end
-
-local function addRain(zone: BasePart)
-	local emitter = Instance.new("ParticleEmitter")
-	emitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
-	emitter.Color = ColorSequence.new(Color3.fromRGB(160, 170, 190))
-	emitter.LightEmission = 0
-	emitter.Size = NumberSequence.new(0.08)
-	emitter.Transparency = NumberSequence.new(0.4)
-	emitter.Lifetime = NumberRange.new(0.6, 0.9)
-	emitter.Rate = 60
-	emitter.Speed = NumberRange.new(30, 40)
-	emitter.EmissionDirection = Enum.NormalId.Bottom
-	emitter.Parent = zone
+	return moved
 end
 
 local function buildMap(key: string): MapInfo
-	local layout = (LAYOUTS :: any)[key]
 	local config = Maps.List[key]
-	local origin: Vector3 = layout.origin
-	local height: number = layout.height
-	local rows = splitRows(layout.grid)
-	local width = #rows[1]
-	local depth = #rows
+	local origin = ORIGINS[key]
+	local data = (require :: any)(MapData:FindFirstChild(key)) :: MapBuilder.MapData
+	local built = MapBuilder.build(key, data, origin, config)
+	local parts = built.parts
 
-	local folder = Instance.new("Folder")
-	folder.Name = key
-	folder.Parent = workspace:FindFirstChild("Maps")
+	local safeZones = {}
+	for _, zone in data.safeZones do
+		table.insert(safeZones, moveAll(origin, zone))
+	end
 
-	local fullSize = Vector3.new(width * CELL, 0, depth * CELL)
-	local center = origin + fullSize / 2
+	local stations: { Station } = {}
+	local innerDoors: { Door } = {}
+	local exitDoors: { Door } = {}
+	if key == "Factory" then
+		for i, panel in parts.GenPanel do
+			table.insert(
+				stations,
+				{ panel = panel, lamp = parts.GenLamp[i], slots = 1, inserted = 0, humRadius = data.masks[1].radius }
+			)
+		end
+		innerDoors = { door(parts.Shutter, 13.5), door(parts.ChuteGrill, 6.8) }
+		exitDoors = { door(parts.FireDoor, 11.5), door(parts.ExitGate, 11.5) }
+	else
+		table.insert(stations, {
+			panel = parts.WinchEngine[1],
+			lamp = parts.WinchLamp[1],
+			slots = config.fusesRequired,
+			inserted = 0,
+			humRadius = 18,
+		})
+		local gate = { parts.ExitGate[1] }
+		for _, iron in parts.GateIron do
+			table.insert(gate, iron)
+		end
+		exitDoors = { door(gate, 12.5) }
+	end
+
+	-- 탈출문 바로 바깥: 문이 열리기 전에는 문이 막고, 열린 뒤 이 안에 들어오면 탈출
+	local gatePart = parts.ExitGate[1]
+	local outward = if gatePart.Position.X - origin.X < 10 then -1 else 1
+	local zoneSize = Vector3.new(8, 10, gatePart.Size.Z)
+	local floorY = gatePart.Position.Y - gatePart.Size.Y / 2
+	local center = Vector3.new(gatePart.Position.X + outward * 4.6, floorY, gatePart.Position.Z)
+	local dark = Color3.fromRGB(8, 8, 8)
 	block(
-		"Floor",
-		Vector3.new(fullSize.X, 2, fullSize.Z),
-		CFrame.new(center.X, origin.Y - 1, center.Z),
-		layout.floorColor,
-		layout.floorMaterial,
-		folder
+		"FloorExit",
+		Vector3.new(12, 1, zoneSize.Z + 4),
+		CFrame.new(center + Vector3.new(outward * 1.4, -0.5, 0)),
+		dark,
+		Enum.Material.Slate,
+		built.geometry
+	).CollisionGroup =
+		"Default"
+	block(
+		"ExitBack",
+		Vector3.new(1, 16, zoneSize.Z + 4),
+		CFrame.new(center + Vector3.new(outward * 7, 8, 0)),
+		dark,
+		Enum.Material.Slate,
+		built.geometry
 	)
-	local ceiling = block(
-		"Ceiling",
-		Vector3.new(fullSize.X, 2, fullSize.Z),
-		CFrame.new(center.X, origin.Y + height + 1, center.Z),
-		Color3.fromRGB(20, 18, 18),
-		Enum.Material.Concrete,
-		folder
+	for side = -1, 1, 2 do
+		block(
+			"ExitSide",
+			Vector3.new(8, 16, 1),
+			CFrame.new(center + Vector3.new(outward * 0.6, 8, side * (zoneSize.Z / 2 + 0.5))),
+			dark,
+			Enum.Material.Slate,
+			built.geometry
+		)
+	end
+	local exitZone = block(
+		"ExitZone",
+		zoneSize,
+		CFrame.new(center + Vector3.new(0, 5, 0)),
+		Color3.new(1, 1, 1),
+		Enum.Material.SmoothPlastic,
+		built.folder
 	)
-	ceiling.CastShadow = true
+	exitZone.Transparency = 1
+	exitZone.CanCollide = false
+	exitZone.CanQuery = false
+	local light = Instance.new("PointLight")
+	light.Range = 24
+	light.Brightness = 0
+	light.Color = LAMP_ON
+	light.Parent = exitZone
 
-	-- 벽
-	forRuns(rows, function(c)
-		return c == "#"
-	end, function(y, x0, x1)
-		local a = cellCenter(origin, x0, y, height / 2)
-		local b = cellCenter(origin, x1, y, height / 2)
-		block(
-			"Wall",
-			Vector3.new((x1 - x0) * CELL + WALL_THICK, height, WALL_THICK),
-			CFrame.new((a + b) / 2),
-			layout.wallColor,
-			layout.wallMaterial,
-			folder
-		)
-	end)
-	-- 위아래로 이어진 벽 사이의 틈을 메운다
-	local links = {}
-	for y = 1, depth - 1 do
-		local line = {}
-		for x = 1, width do
-			local both = isWall(rows, x, y) and isWall(rows, x, y + 1)
-			table.insert(line, if both then "#" else ".")
-		end
-		table.insert(links, table.concat(line))
-	end
-	forRuns(links, function(c)
-		return c == "#"
-	end, function(y, x0, x1)
-		local a = cellCenter(origin, x0, y, height / 2)
-		local b = cellCenter(origin, x1, y, height / 2)
-		block(
-			"Wall",
-			Vector3.new((x1 - x0) * CELL + WALL_THICK, height, WALL_INSET * 2),
-			CFrame.new((a + b) / 2 + Vector3.new(0, 0, CELL / 2)),
-			layout.wallColor,
-			layout.wallMaterial,
-			folder
-		)
-	end)
-
-	-- 특수 바닥 (소리 배율은 NoiseService 가 바닥 재질로 판단)
-	forRuns(rows, function(c)
-		return c == "D"
-	end, function(y, x0, x1)
-		local a = cellCenter(origin, x0, y, 0.1)
-		local b = cellCenter(origin, x1, y, 0.1)
-		block(
-			"MetalFloor",
-			Vector3.new((x1 - x0 + 1) * CELL, 0.2, CELL),
-			CFrame.new((a + b) / 2),
-			Color3.fromRGB(70, 74, 78),
-			Enum.Material.DiamondPlate,
-			folder
-		)
-	end)
-	-- 벽을 얇게 깎아 드러난 가장자리에도 금속 바닥을 깐다 (조용히 걷는 샛길이 생기지 않게)
-	for y = 1, depth do
-		for x = 1, width do
-			if not isWall(rows, x, y) then
-				continue
-			end
-			for sx = -1, 1, 2 do
-				for sy = -1, 1, 2 do
-					local near = { { x + sx, y }, { x, y + sy }, { x + sx, y + sy } }
-					for _, cell in near do
-						if string.sub(rows[cell[2]] or "", cell[1], cell[1]) == "D" then
-							block(
-								"MetalFloor",
-								Vector3.new(CELL / 2, 0.2, CELL / 2),
-								CFrame.new(cellCenter(origin, x, y, 0.1) + Vector3.new(sx, 0, sy) * CELL / 4),
-								Color3.fromRGB(70, 74, 78),
-								Enum.Material.DiamondPlate,
-								folder
-							)
-							break
-						end
-					end
-				end
-			end
-		end
-	end
-	forRuns(rows, function(c)
-		return c == "W"
-	end, function(y, x0, x1)
-		local a = cellCenter(origin, x0, y, 0.15)
-		local b = cellCenter(origin, x1, y, 0.15)
-		local water = block(
-			"Puddle",
-			Vector3.new((x1 - x0 + 1) * CELL, 0.3, CELL),
-			CFrame.new((a + b) / 2),
-			Color3.fromRGB(30, 46, 48),
-			Enum.Material.Glass,
-			folder
-		)
-		water.Transparency = 0.3
-		water.Reflectance = 0.25
-		water:SetAttribute("NoiseMultiplier", 1.3)
-	end)
-	forRuns(rows, function(c)
-		return c == "R"
-	end, function(y, x0, x1)
-		local a = cellCenter(origin, x0, y, height / 2)
-		local b = cellCenter(origin, x1, y, height / 2)
-		local zone = block(
-			"RainZone",
-			Vector3.new((x1 - x0 + 1) * CELL, height, CELL),
-			CFrame.new((a + b) / 2),
-			Color3.new(),
-			Enum.Material.SmoothPlastic,
-			folder
-		)
-		zone.Transparency = 1
-		zone.CanCollide = false
-		zone.CanTouch = false
-		CollectionService:AddTag(zone, "NoiseMask")
-		addRain(zone)
-	end)
-
-	local info: MapInfo = {
+	built.folder.Parent = workspace:FindFirstChild("Maps")
+	return {
 		key = key,
 		config = config,
-		folder = folder,
-		spawn = CFrame.new(origin),
-		monsterSpawns = {},
-		fuseSpots = {},
-		patrol = {},
-		generator = nil :: any,
-		gate = nil :: any,
-		exitZone = nil :: any,
-		floorY = origin.Y,
+		folder = built.folder,
+		geometry = built.geometry,
+		-- 문 쪽이 아니라 맵 안쪽을 보고 시작한다
+		spawn = CFrame.lookAt(
+			origin + data.spawn + Vector3.new(0, 4, 0),
+			origin + data.monsterSpawns[1] + Vector3.new(0, 4, 0)
+		),
+		monsterSpawns = moveAll(origin, data.monsterSpawns),
+		fuseSpots = moveAll(origin, data.fuseSpots),
+		patrol = moveAll(origin, data.patrol),
+		patrolLate = moveAll(origin, data.patrolLate),
+		safeZones = safeZones,
+		corn = parts.CornHedge or {},
+		stations = stations,
+		breaker = if parts.Breaker then parts.Breaker[1] else nil,
+		breakerLamp = if parts.BreakerLamp then parts.BreakerLamp[1] else nil,
+		innerDoors = innerDoors,
+		exitDoors = exitDoors,
+		exitZone = exitZone,
 	}
+end
 
-	for y, row in rows do
-		for x = 1, width do
-			local c = string.sub(row, x, x)
-			if c == "#" then
-				continue
-			end
-			local floorPos = cellCenter(origin, x, y, 0)
-			if (x + y) % 2 == 0 then
-				table.insert(info.patrol, floorPos)
-			end
-			if c == "S" then
-				info.spawn = CFrame.new(floorPos + Vector3.new(0, 4, 0))
-			elseif c == "M" then
-				table.insert(info.monsterSpawns, floorPos)
-			elseif c == "F" then
-				table.insert(info.fuseSpots, floorPos)
-			elseif c == "L" then
-				local fixture = block(
-					"Lamp",
-					Vector3.new(3, 0.4, 1.2),
-					CFrame.new(floorPos + Vector3.new(0, height - 0.3, 0)),
-					Color3.fromRGB(30, 30, 30),
-					Enum.Material.Metal,
-					folder
-				)
-				local light = Instance.new("PointLight")
-				light.Range = 28
-				light.Brightness = 1.1
-				light.Color = layout.lightColor
-				light.Shadows = true
-				light.Parent = fixture
-				fixture:SetAttribute("FlickerChance", config.flickerChance)
-				CollectionService:AddTag(fixture, "FlickerLight")
-			elseif c == "C" then
-				local crate = block(
-					"Crate",
-					Vector3.new(6, 6, 6),
-					CFrame.new(floorPos + Vector3.new(0, 3, 0)) * CFrame.Angles(0, math.rad((x * 37) % 30), 0),
-					Color3.fromRGB(86, 62, 42),
-					Enum.Material.WoodPlanks,
-					folder
-				)
-				crate.CastShadow = true
-				local crate2 = crate:Clone()
-				crate2.Size = Vector3.new(4, 4, 4)
-				crate2.CFrame = crate.CFrame * CFrame.new(4.5, -1, 2)
-				crate2.Parent = folder
-			elseif c == "B" then
-				-- 침대는 낮아서 괴물이 타고 넘는다 (침대와 벽 사이가 안전지대가 되지 않게)
-				local bed = block(
-					"Bed",
-					Vector3.new(4, 2.2, 8),
-					CFrame.new(floorPos + Vector3.new(0, 1.6, 0)),
-					Color3.fromRGB(150, 150, 140),
-					Enum.Material.Fabric,
-					folder
-				)
-				bed.CollisionGroup = "Default"
-				local frame = block(
-					"BedFrame",
-					Vector3.new(4.2, 0.4, 8.2),
-					bed.CFrame * CFrame.new(0, -1.3, 0),
-					Color3.fromRGB(60, 62, 64),
-					Enum.Material.Metal,
-					folder
-				)
-				frame.CollisionGroup = "Default"
-			elseif c == "G" then
-				local size = Vector3.new(7, 5, 4)
-				local generator = block(
-					"Generator",
-					size,
-					CFrame.new(floorPos + Vector3.new(0, 2.5, 0) + snapToWalls(rows, x, y, size)),
-					Color3.fromRGB(60, 58, 40),
-					Enum.Material.Metal,
-					folder
-				)
-				generator:SetAttribute("NoiseMaskRadius", 18)
-				CollectionService:AddTag(generator, "GeneratorHum")
-				info.generator = generator
-			elseif c == "E" then
-				local gate = block(
-					"ExitGate",
-					Vector3.new(OPENING, height, 1.5),
-					CFrame.new(floorPos + Vector3.new(0, height / 2, -WALL_THICK / 2 + 0.75)),
-					Color3.fromRGB(40, 36, 34),
-					Enum.Material.CorrodedMetal,
-					folder
-				)
-				info.gate = gate
-				-- 탈출문은 맵 가장자리 칸: 바깥쪽은 막아 둔다 (문으로만 들어올 수 있음)
-				block(
-					"ExitBackWall",
-					Vector3.new(OPENING, height, 2),
-					CFrame.new(floorPos + Vector3.new(0, height / 2, WALL_THICK / 2 - 1)),
-					layout.wallColor,
-					layout.wallMaterial,
-					folder
-				)
-				local exitZone = block(
-					"ExitZone",
-					Vector3.new(OPENING - 2, 8, WALL_THICK - 3),
-					CFrame.new(floorPos + Vector3.new(0, 4, 0)),
-					Color3.fromRGB(255, 255, 255),
-					Enum.Material.Neon,
-					folder
-				)
-				exitZone.Transparency = 1
-				exitZone.CanCollide = false
-				local light = Instance.new("PointLight")
-				light.Range = 18
-				light.Brightness = 0
-				light.Color = Color3.fromRGB(200, 230, 255)
-				light.Parent = exitZone
-				info.exitZone = exitZone
+local patrolCounts: { [string]: number } = {}
+
+-- 문을 seconds 초 동안 위로 연다. 다 열린 뒤에 지나갈 수 있다
+function WorldService.openDoor(target: Door, seconds: number)
+	for i, part in target.parts do
+		local open = target.closed[i] + Vector3.new(0, target.lift, 0)
+		TweenService:Create(part, TweenInfo.new(seconds, Enum.EasingStyle.Linear), { CFrame = open }):Play()
+	end
+end
+
+function WorldService.setStation(station: Station, inserted: number)
+	station.inserted = inserted
+	local running = inserted >= station.slots
+	station.lamp.Color = if running then LAMP_ON else LAMP_OFF
+	if running then
+		station.panel:SetAttribute("NoiseMaskRadius", station.humRadius)
+		CollectionService:AddTag(station.panel, "GeneratorHum")
+	else
+		CollectionService:RemoveTag(station.panel, "GeneratorHum")
+	end
+end
+
+function WorldService.setBreaker(map: MapInfo, on: boolean)
+	if map.breakerLamp then
+		map.breakerLamp.Color = if on then LAMP_ON else LAMP_OFF
+	end
+end
+
+function WorldService.setExitLight(map: MapInfo, on: boolean)
+	local light = map.exitZone:FindFirstChildOfClass("PointLight")
+	if light then
+		light.Brightness = if on then 2 else 0
+	end
+end
+
+function WorldService.addLatePatrol(map: MapInfo)
+	for _, point in map.patrolLate do
+		table.insert(map.patrol, point)
+	end
+end
+
+-- 판이 시작되거나 끝날 때 문·장치·순찰 지점을 처음 상태로
+function WorldService.resetMap(map: MapInfo)
+	for _, list in { map.innerDoors, map.exitDoors } do
+		for _, item in list do
+			for i, part in item.parts do
+				-- 진행 중인 문 열림을 덮어써서 멈춘다
+				TweenService:Create(part, TweenInfo.new(0), { CFrame = item.closed[i] }):Play()
 			end
 		end
 	end
-
-	assert(info.generator and info.gate and info.exitZone, `맵 {key}: G/E 칸이 필요합니다`)
-	return info
+	for _, station in map.stations do
+		WorldService.setStation(station, 0)
+	end
+	WorldService.setBreaker(map, false)
+	WorldService.setExitLight(map, false)
+	local count = patrolCounts[map.key]
+	while #map.patrol > count do
+		table.remove(map.patrol)
+	end
 end
 
 local function buildLobby()
@@ -531,13 +333,17 @@ end
 
 -- 판마다 맵 분위기 적용 (nil 이면 로비)
 function WorldService.applyLighting(config: Maps.MapConfig?)
+	local outdoor = config and config.outdoor
 	Lighting.ClockTime = 0
-	Lighting.Brightness = 0
+	Lighting.GeographicLatitude = if outdoor then outdoor.latitude else 41.7
+	Lighting.Brightness = if outdoor then outdoor.moonlight else 0
 	Lighting.GlobalShadows = true
-	Lighting.EnvironmentDiffuseScale = 0
+	Lighting.EnvironmentDiffuseScale = if outdoor then 0.25 else 0
 	Lighting.EnvironmentSpecularScale = 0.3
-	Lighting.OutdoorAmbient = Color3.new(0, 0, 0)
-	Lighting.FogColor = Color3.fromRGB(6, 4, 4)
+	Lighting.OutdoorAmbient = if outdoor then outdoor.ambient else Color3.new(0, 0, 0)
+	-- 밤에는 Atmosphere 가 새까맣게 보여서 Fog 로 먼 곳을 가린다
+	Lighting.FogColor = if outdoor then outdoor.fogColor else Color3.fromRGB(6, 4, 4)
+	Lighting.ExposureCompensation = if config then 1 else 0
 	if config then
 		Lighting.Ambient = config.ambient
 		Lighting.FogStart = 10
@@ -554,12 +360,19 @@ function WorldService.init()
 	PhysicsService:RegisterCollisionGroup(MonsterModel.BODY_GROUP)
 	PhysicsService:CollisionGroupSetCollidable(MonsterModel.BODY_GROUP, "Default", false)
 	PhysicsService:CollisionGroupSetCollidable(MonsterModel.BODY_GROUP, MonsterModel.BODY_GROUP, false)
+	-- 옥수수는 플레이어만 막는다: AI 괴물은 몸(ROOT)도 원기둥도 그대로 헤치고 지나간다
+	PhysicsService:RegisterCollisionGroup(MapBuilder.CORN_GROUP)
+	PhysicsService:RegisterCollisionGroup(MonsterModel.ROOT_GROUP)
+	PhysicsService:CollisionGroupSetCollidable(MapBuilder.CORN_GROUP, MonsterModel.BODY_GROUP, false)
+	PhysicsService:CollisionGroupSetCollidable(MapBuilder.CORN_GROUP, MonsterModel.ROOT_GROUP, false)
+	PhysicsService:CollisionGroupSetCollidable(MonsterModel.BODY_GROUP, MonsterModel.ROOT_GROUP, false)
 	local mapsFolder = Instance.new("Folder")
 	mapsFolder.Name = "Maps"
 	mapsFolder.Parent = workspace
 	buildLobby()
-	for key in LAYOUTS do
+	for key in Maps.List do
 		maps[key] = buildMap(key)
+		patrolCounts[key] = #maps[key].patrol
 	end
 	WorldService.applyLighting(nil)
 end

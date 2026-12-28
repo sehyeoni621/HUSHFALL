@@ -1,6 +1,6 @@
 --!strict
 -- 플레이어에게 보이는 글 전부 (한국어·영어). 새 글은 여기에 두 언어를 함께 추가한다
--- {name} 자리는 args 로 채운다. args 값이 "@키" 면 그 키의 글로 바꿔 넣는다 (예: map = "@map.Mill.name")
+-- {name} 자리는 args 로 채운다. args 값이 "@키" 면 그 키의 글로 바꿔 넣는다 (예: map = "@map.Farm.name")
 export type Language = "ko" | "en"
 export type Args = { [string]: any }
 
@@ -61,17 +61,6 @@ local TEXT: { [string]: { ko: string, en: string } } = {
 		ko = "키 큰 옥수수밭과 낡은 헛간. 넓지만 앞이 잘 보이지 않아요.",
 		en = "Tall corn and an old barn. Wide open, but you can't see far.",
 	},
-	-- 새 맵으로 교체되면 Mill·Ward 항목은 지운다
-	["map.Mill.name"] = { ko = "러스트밀 제철소", en = "Rustmill Works" },
-	["map.Mill.description"] = {
-		ko = "버려진 제철소. 넓은 복도와 숨을 상자가 있고 지붕에 비가 내려요.",
-		en = "An abandoned steel mill. Wide halls, hiding crates, rain on the roof.",
-	},
-	["map.Ward.name"] = { ko = "9병동", en = "Ward 9" },
-	["map.Ward.description"] = {
-		ko = "물에 잠긴 병원 지하. 복도가 좁고 바닥이 금속이라 발소리가 커요.",
-		en = "A flooded hospital basement. Narrow corridors and loud metal floors.",
-	},
 	["map.monsters"] = { ko = "괴물 {count}마리", en = "Monsters: {count}" },
 
 	["difficulty.Easy"] = { ko = "쉬움", en = "Easy" },
@@ -105,6 +94,18 @@ local TEXT: { [string]: { ko: string, en: string } } = {
 		ko = "퓨즈 {inserted}/{required} · 들고 있음 {carried}",
 		en = "Fuses {inserted}/{required} · carrying {carried}",
 	},
+	["hud.parts"] = {
+		ko = "부품 {inserted}/{required} · 들고 있음 {carried}",
+		en = "Parts {inserted}/{required} · carrying {carried}",
+	},
+	["hud.breaker"] = {
+		ko = "지하 펌프실의 차단기를 내리세요.",
+		en = "Pull the breaker in the pump room below.",
+	},
+	["hud.winch"] = {
+		ko = "탈출문이 올라가는 중이에요. 버티세요!",
+		en = "The gate is rising. Hold out!",
+	},
 	["hud.results"] = { ko = "날이 밝아와요...", en = "Dawn..." },
 	["hud.waiting"] = { ko = "플레이어를 기다리는 중", en = "Waiting for players" },
 	["hud.monsterHint"] = {
@@ -129,6 +130,11 @@ local TEXT: { [string]: { ko: string, en: string } } = {
 	["prompt.fuse"] = { ko = "퓨즈", en = "Fuse" },
 	["prompt.insert"] = { ko = "퓨즈 넣기", en = "Insert fuse" },
 	["prompt.generator"] = { ko = "발전기", en = "Generator" },
+	["prompt.part"] = { ko = "부품", en = "Part" },
+	["prompt.insertPart"] = { ko = "부품 끼우기", en = "Fit part" },
+	["prompt.winch"] = { ko = "권양기", en = "Winch" },
+	["prompt.pull"] = { ko = "내리기", en = "Pull" },
+	["prompt.breaker"] = { ko = "차단기", en = "Breaker" },
 
 	-- 알림
 	["notify.coins"] = { ko = "코인 +{count}", en = "+{count} coins" },
@@ -151,6 +157,27 @@ local TEXT: { [string]: { ko: string, en: string } } = {
 	["notify.escapeStart"] = {
 		ko = "{map} ({difficulty}). 퓨즈 {count}개를 찾으세요. 소리 내지 마세요.",
 		en = "{map} ({difficulty}). Find {count} fuses. Make no sound.",
+	},
+	["notify.partPicked"] = {
+		ko = "부품을 주웠어요. 뒷마당 권양기로 가져가세요.",
+		en = "Part picked up. Bring it to the winch in the backyard.",
+	},
+	["notify.partInserted"] = { ko = "부품 {inserted}/{required}", en = "Part {inserted}/{required}" },
+	["notify.breaker"] = {
+		ko = "전기가 들어왔어요. 지하로 가는 셔터가 열려요.",
+		en = "Power is back. The shutter to the tunnels is opening.",
+	},
+	["notify.winch"] = {
+		ko = "권양기가 돌아가요. {seconds}초 버티세요. 괴물이 와요!",
+		en = "The winch is running. Hold out {seconds}s. It's coming!",
+	},
+	["notify.exposed"] = {
+		ko = "너무 오래 숨었어요. 괴물이 알아챘어요. 나가세요!",
+		en = "You hid too long. It knows. Get out!",
+	},
+	["notify.escapeStartFarm"] = {
+		ko = "{map} ({difficulty}). 부품 {count}개를 찾으세요. 이 괴물은 앞도 봐요. 옥수수 뒤로 숨으세요.",
+		en = "{map} ({difficulty}). Find {count} parts. This one can see. Hide behind the corn.",
 	},
 	["notify.tagNeedsPlayers"] = {
 		ko = "술래잡기는 {count}명부터 할 수 있어서 탈출 모드로 시작해요.",

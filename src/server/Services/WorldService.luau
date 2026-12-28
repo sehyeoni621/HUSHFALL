@@ -7,9 +7,11 @@
 --   R 비 새는 구역(소리 절반)
 local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
+local PhysicsService = game:GetService("PhysicsService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Maps = require(ReplicatedStorage.Shared.Config.Maps)
+local MonsterModel = require(ReplicatedStorage.Shared.MonsterModel)
 
 export type MapInfo = {
 	key: string,
@@ -28,6 +30,10 @@ export type MapInfo = {
 local WorldService = {}
 
 local CELL = 12
+-- 벽을 칸보다 얇게 만들어 복도와 문을 넓힌다: 한 칸 복도의 실제 폭 = CELL + WALL_INSET * 2
+local WALL_INSET = 2.5
+local OPENING = CELL + WALL_INSET * 2
+local WALL_THICK = CELL - WALL_INSET * 2
 
 local LAYOUTS = {
 	Mill = {
@@ -45,8 +51,8 @@ local LAYOUTS = {
 #.L......#RLRR#...L..#
 #....#...#RRRR#......#
 ##.######.....###.####
-#....C....L........M.#
-#.F......####........#
+#.........L........M.#
+#.F..C...####........#
 #....L...#G..#..C.F.L#
 #........#...........#
 #############E########]],
@@ -104,6 +110,7 @@ local function block(
 	part.Material = material
 	part.TopSurface = Enum.SurfaceType.Smooth
 	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.CollisionGroup = MonsterModel.WORLD_GROUP -- 괴물 몸통이 막히는 것들
 	part.Parent = parent
 	return part
 end
@@ -139,6 +146,19 @@ end
 
 local function cellCenter(origin: Vector3, x: number, y: number, height: number): Vector3
 	return origin + Vector3.new((x - 1) * CELL + CELL / 2, height, (y - 1) * CELL + CELL / 2)
+end
+
+local function isWall(rows: { string }, x: number, y: number): boolean
+	local row = rows[y]
+	return row ~= nil and string.sub(row, x, x) == "#"
+end
+
+-- 옆 칸이 벽이면 그 벽에 딱 붙인다 (괴물이 못 들어가는 틈에 숨는 것 방지)
+local function snapToWalls(rows: { string }, x: number, y: number, size: Vector3): Vector3
+	local gap = CELL / 2 + WALL_INSET
+	local dx = if isWall(rows, x - 1, y) then size.X / 2 - gap elseif isWall(rows, x + 1, y) then gap - size.X / 2 else 0
+	local dz = if isWall(rows, x, y - 1) then size.Z / 2 - gap elseif isWall(rows, x, y + 1) then gap - size.Z / 2 else 0
+	return Vector3.new(dx, 0, dz)
 end
 
 local function addRain(zone: BasePart)
@@ -196,8 +216,32 @@ local function buildMap(key: string): MapInfo
 		local b = cellCenter(origin, x1, y, height / 2)
 		block(
 			"Wall",
-			Vector3.new((x1 - x0 + 1) * CELL, height, CELL),
+			Vector3.new((x1 - x0) * CELL + WALL_THICK, height, WALL_THICK),
 			CFrame.new((a + b) / 2),
+			layout.wallColor,
+			layout.wallMaterial,
+			folder
+		)
+	end)
+	-- 위아래로 이어진 벽 사이의 틈을 메운다
+	local links = {}
+	for y = 1, depth - 1 do
+		local line = {}
+		for x = 1, width do
+			local both = isWall(rows, x, y) and isWall(rows, x, y + 1)
+			table.insert(line, if both then "#" else ".")
+		end
+		table.insert(links, table.concat(line))
+	end
+	forRuns(links, function(c)
+		return c == "#"
+	end, function(y, x0, x1)
+		local a = cellCenter(origin, x0, y, height / 2)
+		local b = cellCenter(origin, x1, y, height / 2)
+		block(
+			"Wall",
+			Vector3.new((x1 - x0) * CELL + WALL_THICK, height, WALL_INSET * 2),
+			CFrame.new((a + b) / 2 + Vector3.new(0, 0, CELL / 2)),
 			layout.wallColor,
 			layout.wallMaterial,
 			folder
@@ -219,6 +263,32 @@ local function buildMap(key: string): MapInfo
 			folder
 		)
 	end)
+	-- 벽을 얇게 깎아 드러난 가장자리에도 금속 바닥을 깐다 (조용히 걷는 샛길이 생기지 않게)
+	for y = 1, depth do
+		for x = 1, width do
+			if not isWall(rows, x, y) then
+				continue
+			end
+			for sx = -1, 1, 2 do
+				for sy = -1, 1, 2 do
+					local near = { { x + sx, y }, { x, y + sy }, { x + sx, y + sy } }
+					for _, cell in near do
+						if string.sub(rows[cell[2]] or "", cell[1], cell[1]) == "D" then
+							block(
+								"MetalFloor",
+								Vector3.new(CELL / 2, 0.2, CELL / 2),
+								CFrame.new(cellCenter(origin, x, y, 0.1) + Vector3.new(sx, 0, sy) * CELL / 4),
+								Color3.fromRGB(70, 74, 78),
+								Enum.Material.DiamondPlate,
+								folder
+							)
+							break
+						end
+					end
+				end
+			end
+		end
+	end
 	forRuns(rows, function(c)
 		return c == "W"
 	end, function(y, x0, x1)
@@ -318,6 +388,7 @@ local function buildMap(key: string): MapInfo
 				crate2.CFrame = crate.CFrame * CFrame.new(4.5, -1, 2)
 				crate2.Parent = folder
 			elseif c == "B" then
+				-- 침대는 낮아서 괴물이 타고 넘는다 (침대와 벽 사이가 안전지대가 되지 않게)
 				local bed = block(
 					"Bed",
 					Vector3.new(4, 2.2, 8),
@@ -326,7 +397,8 @@ local function buildMap(key: string): MapInfo
 					Enum.Material.Fabric,
 					folder
 				)
-				block(
+				bed.CollisionGroup = "Default"
+				local frame = block(
 					"BedFrame",
 					Vector3.new(4.2, 0.4, 8.2),
 					bed.CFrame * CFrame.new(0, -1.3, 0),
@@ -334,11 +406,13 @@ local function buildMap(key: string): MapInfo
 					Enum.Material.Metal,
 					folder
 				)
+				frame.CollisionGroup = "Default"
 			elseif c == "G" then
+				local size = Vector3.new(7, 5, 4)
 				local generator = block(
 					"Generator",
-					Vector3.new(7, 5, 4),
-					CFrame.new(floorPos + Vector3.new(0, 2.5, 0)),
+					size,
+					CFrame.new(floorPos + Vector3.new(0, 2.5, 0) + snapToWalls(rows, x, y, size)),
 					Color3.fromRGB(60, 58, 40),
 					Enum.Material.Metal,
 					folder
@@ -349,8 +423,8 @@ local function buildMap(key: string): MapInfo
 			elseif c == "E" then
 				local gate = block(
 					"ExitGate",
-					Vector3.new(CELL, height, 1.5),
-					CFrame.new(floorPos + Vector3.new(0, height / 2, -CELL / 2 + 1)),
+					Vector3.new(OPENING, height, 1.5),
+					CFrame.new(floorPos + Vector3.new(0, height / 2, -WALL_THICK / 2 + 0.75)),
 					Color3.fromRGB(40, 36, 34),
 					Enum.Material.CorrodedMetal,
 					folder
@@ -359,16 +433,16 @@ local function buildMap(key: string): MapInfo
 				-- 탈출문은 맵 가장자리 칸: 바깥쪽은 막아 둔다 (문으로만 들어올 수 있음)
 				block(
 					"ExitBackWall",
-					Vector3.new(CELL, height, 2),
-					CFrame.new(floorPos + Vector3.new(0, height / 2, CELL / 2 + 1)),
+					Vector3.new(OPENING, height, 2),
+					CFrame.new(floorPos + Vector3.new(0, height / 2, WALL_THICK / 2 - 1)),
 					layout.wallColor,
 					layout.wallMaterial,
 					folder
 				)
 				local exitZone = block(
 					"ExitZone",
-					Vector3.new(CELL - 2, 8, CELL - 4),
-					CFrame.new(floorPos + Vector3.new(0, 4, 1.5)),
+					Vector3.new(OPENING - 2, 8, WALL_THICK - 3),
+					CFrame.new(floorPos + Vector3.new(0, 4, 0)),
 					Color3.fromRGB(255, 255, 255),
 					Enum.Material.Neon,
 					folder
@@ -476,6 +550,10 @@ function WorldService.applyLighting(config: Maps.MapConfig?)
 end
 
 function WorldService.init()
+	PhysicsService:RegisterCollisionGroup(MonsterModel.WORLD_GROUP)
+	PhysicsService:RegisterCollisionGroup(MonsterModel.BODY_GROUP)
+	PhysicsService:CollisionGroupSetCollidable(MonsterModel.BODY_GROUP, "Default", false)
+	PhysicsService:CollisionGroupSetCollidable(MonsterModel.BODY_GROUP, MonsterModel.BODY_GROUP, false)
 	local mapsFolder = Instance.new("Folder")
 	mapsFolder.Name = "Maps"
 	mapsFolder.Parent = workspace

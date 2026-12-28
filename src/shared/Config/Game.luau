@@ -40,7 +40,7 @@ Game.Monster = {
 	chaseSpeed = 22,
 	listenTime = 2, -- 감지하면 멈춰서 귀 기울이는 시간
 	searchTime = 6, -- 마지막 소리 위치 주변을 살피는 시간
-	attackRange = 6,
+	attackRange = 9, -- 몸 한가운데서 잰 거리 (구석에 붙은 플레이어에게도 닿게)
 	attackWarn = 0.4, -- 공격 직전 경고 동작
 	attackCooldown = 2,
 	loseInterest = 8, -- 추격 중 이만큼 소리가 없으면 수색으로
@@ -52,8 +52,14 @@ Game.Tag = {
 	monsterSpeed = 21,
 	monsterBlindTime = 10, -- 시작 후 괴물이 못 움직이는 시간(생존자 숨을 시간)
 	pingTime = 1.6, -- 괴물 플레이어 화면에 소리 표시가 남는 시간
-	catchRange = 7,
-	catchCooldown = 1.5,
+	catchRange = 9,
+	catchCooldown = 1.5, -- 잡아먹는 장면이 끝난 뒤부터
+}
+
+-- 잡아먹히는 장면 (서버가 잡힘을 정하고, 화면 연출은 클라이언트가 한다)
+Game.CatchScene = {
+	length = 3, -- 이 시간이 지나면 로비로 이동·부활
+	snap = 2.05, -- 갈라진 얼굴이 닫히는 순간
 }
 
 -- 보상 (판이 끝날 때 서버에서 지급)

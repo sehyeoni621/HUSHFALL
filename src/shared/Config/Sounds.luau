@@ -17,5 +17,6 @@ return {
 	GateOpen = 0,
 	Bottle = 0,
 	Flashlight = 0,
-	Caught = 0,
+	CatchOpen = 9125470318, -- 잡아먹기 직전 으르렁 (Pro Sound Effects)
+	Caught = 9113542694, -- 얼굴이 닫히는 소리 (Pro Sound Effects)
 } :: { [string]: number }

@@ -32,6 +32,7 @@ type Round = {
 	caught: { [Player]: boolean },
 	monsterCatches: number,
 	monsterPlayer: Player?,
+	sceneUntil: number, -- 잡아먹는 장면이 끝나는 시각 (그 전엔 판을 끝내지 않는다)
 }
 
 local phase = "Waiting"
@@ -60,6 +61,10 @@ end
 local function teleport(player: Player, cframe: CFrame)
 	local character = player.Character
 	if character then
+		local root = character:FindFirstChild("HumanoidRootPart")
+		if root and root:IsA("BasePart") then
+			root.Anchored = false -- 잡아먹히는 동안 고정해 둔 몸을 푼다
+		end
 		character:PivotTo(cframe)
 	end
 end
@@ -177,7 +182,7 @@ local function tryRevive(player: Player): boolean
 	return true
 end
 
-local function onCaught(player: Player)
+local function onCaught(player: Player, monster: Model?)
 	local r = round
 	if not r or player:GetAttribute("Role") ~= "Survivor" then
 		return
@@ -193,9 +198,15 @@ local function onCaught(player: Player)
 		end
 	end
 	setRole(player, "Out")
-	effectRemote:FireClient(player, "Caught", if root then root.Position else Vector3.zero)
+	if monster and root then
+		r.sceneUntil = os.clock() + Game.CatchScene.length
+		root.Anchored = true
+		effectRemote:FireAllClients("Caught", root.Position, player, monster)
+	else
+		effectRemote:FireClient(player, "Caught", if root then root.Position else Vector3.zero, player, nil)
+	end
 	notify(nil, "notify.taken", { player = player.DisplayName }, Color3.fromRGB(255, 110, 100))
-	task.delay(2.5, function()
+	task.delay(Game.CatchScene.length, function()
 		if player:GetAttribute("Role") == "Out" and not tryRevive(player) then
 			teleport(player, WorldService.lobbySpawn())
 		end
@@ -323,8 +334,8 @@ local function setupEscape(r: Round)
 
 	task.delay(5, function()
 		if round == r then
-			MonsterService.spawn(r.map, r.map.config.monsterCount, function(player)
-				onCaught(player)
+			MonsterService.spawn(r.map, r.map.config.monsterCount, function(player, monster)
+				onCaught(player, monster)
 			end)
 		end
 	end)
@@ -345,6 +356,7 @@ local function startRound(mapKey: string, mode: string)
 		caught = {},
 		monsterCatches = 0,
 		monsterPlayer = nil,
+		sceneUntil = 0,
 	}
 	round = r
 	map.gate.Transparency = 0
@@ -375,9 +387,9 @@ local function startRound(mapKey: string, mode: string)
 	if mode == "Tag" then
 		local roundTime = Game.Tag.roundTime + Game.Tag.monsterBlindTime
 		phaseEndsAt = os.clock() + roundTime
-		r.monsterPlayer = TagService.start(players, function(victim, _monster)
+		r.monsterPlayer = TagService.start(players, function(victim, monster)
 			r.monsterCatches += 1
-			onCaught(victim)
+			onCaught(victim, monster)
 		end)
 		local monster = r.monsterPlayer :: Player
 		NoiseService.setTracked(monster, false)
@@ -573,7 +585,9 @@ function RoundService.init()
 				local r = round
 				if r then
 					local left = survivorsLeft(r)
-					if os.clock() >= phaseEndsAt then
+					if os.clock() < r.sceneUntil then
+						publish(nil)
+					elseif os.clock() >= phaseEndsAt then
 						endRound("time")
 					elseif left == 0 then
 						endRound("none")

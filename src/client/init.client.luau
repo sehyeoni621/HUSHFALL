@@ -8,15 +8,19 @@ local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local FxController = require(script.Controllers.FxController)
 local HudController = require(script.Controllers.HudController)
 local InputController = require(script.Controllers.InputController)
+local LobbyController = require(script.Controllers.LobbyController)
+local LocaleController = require(script.Controllers.LocaleController)
 local MonsterAnimController = require(script.Controllers.MonsterAnimController)
 
+LocaleController.init() -- 다른 화면이 글을 만들기 전에 언어부터 정한다
 FxController.init()
 HudController.init()
+LobbyController.init()
 InputController.init()
 MonsterAnimController.init()
 
-Remotes.event("Notify").OnClientEvent:Connect(function(text: string, color: Color3?)
-	HudController.toast(text, color)
+Remotes.event("Notify").OnClientEvent:Connect(function(key: string, args: any, color: Color3?)
+	HudController.toast(LocaleController.t(key, if typeof(args) == "table" then args else nil), color)
 end)
 
 -- VIP 채팅 태그

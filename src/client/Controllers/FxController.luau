@@ -13,6 +13,7 @@ local Game = require(ReplicatedStorage.Shared.Config.Game)
 local MonsterModel = require(ReplicatedStorage.Shared.MonsterModel)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local Sounds = require(ReplicatedStorage.Shared.Config.Sounds)
+local LocaleController = require(script.Parent.LocaleController)
 
 local FxController = {}
 
@@ -219,7 +220,10 @@ function FxController.init()
 	hint.Font = Enum.Font.GothamMedium
 	hint.TextSize = 16
 	hint.TextColor3 = Color3.fromRGB(230, 120, 110)
-	hint.Text = "You cannot see. Follow the red sounds. Touch them."
+	hint.Text = LocaleController.t("hud.monsterHint")
+	LocaleController.onChanged(function()
+		hint.Text = LocaleController.t("hud.monsterHint")
+	end)
 	hint.Parent = blind
 
 	blackout = Instance.new("Frame")

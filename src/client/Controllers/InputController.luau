@@ -7,6 +7,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 
+local LocaleController = require(script.Parent.LocaleController)
+
 local InputController = {}
 
 local player = Players.LocalPlayer
@@ -45,6 +47,13 @@ function InputController.isCrouching(): boolean
 	return crouching
 end
 
+local function refreshTitles()
+	ContextActionService:SetTitle("Crouch", LocaleController.t("input.crouch"))
+	ContextActionService:SetTitle("Sprint", LocaleController.t("input.sprint"))
+	ContextActionService:SetTitle("Flashlight", LocaleController.t("input.flashlight"))
+	ContextActionService:SetTitle("Throw", LocaleController.t("input.throw"))
+end
+
 function InputController.init()
 	moveRemote = Remotes.event("Move")
 	throwRemote = Remotes.event("Throw")
@@ -56,7 +65,6 @@ function InputController.init()
 		end
 		return Enum.ContextActionResult.Sink
 	end, true, Enum.KeyCode.C, Enum.KeyCode.LeftControl, Enum.KeyCode.ButtonB)
-	ContextActionService:SetTitle("Crouch", "Crouch")
 	ContextActionService:SetPosition("Crouch", UDim2.new(1, -150, 1, -130))
 
 	ContextActionService:BindAction("Sprint", function(_, inputState)
@@ -73,7 +81,6 @@ function InputController.init()
 		end
 		return Enum.ContextActionResult.Sink
 	end, true, Enum.KeyCode.LeftShift, Enum.KeyCode.ButtonL3)
-	ContextActionService:SetTitle("Sprint", "Run")
 	ContextActionService:SetPosition("Sprint", UDim2.new(1, -230, 1, -90))
 
 	ContextActionService:BindAction("Flashlight", function(_, inputState)
@@ -82,7 +89,6 @@ function InputController.init()
 		end
 		return Enum.ContextActionResult.Sink
 	end, true, Enum.KeyCode.F, Enum.KeyCode.ButtonY)
-	ContextActionService:SetTitle("Flashlight", "Light")
 	ContextActionService:SetPosition("Flashlight", UDim2.new(1, -150, 1, -210))
 
 	ContextActionService:BindAction("Throw", function(_, inputState)
@@ -94,8 +100,10 @@ function InputController.init()
 		end
 		return Enum.ContextActionResult.Sink
 	end, true, Enum.KeyCode.Q, Enum.KeyCode.ButtonX)
-	ContextActionService:SetTitle("Throw", "Bottle")
 	ContextActionService:SetPosition("Throw", UDim2.new(1, -230, 1, -170))
+
+	refreshTitles()
+	LocaleController.onChanged(refreshTitles)
 
 	player:GetAttributeChangedSignal("Role"):Connect(function()
 		crouching = false

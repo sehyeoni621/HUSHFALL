@@ -17,6 +17,7 @@ export type NoiseEvent = {
 	loudness: number,
 	source: Player?,
 	kind: string,
+	unmasked: boolean?, -- 문·기계 소리: 발전기 소음에 묻히지 않는다
 }
 
 local NoiseService = {}
@@ -75,7 +76,10 @@ local function floorMultiplier(root: BasePart): number
 	return 1
 end
 
-function NoiseService.emit(event: NoiseEvent)
+local function mask(event: NoiseEvent)
+	if event.unmasked then
+		return
+	end
 	if isMasked(event.position) then
 		event.loudness *= Game.MASK_MULTIPLIER
 	end
@@ -88,6 +92,10 @@ function NoiseService.emit(event: NoiseEvent)
 			end
 		end
 	end
+end
+
+function NoiseService.emit(event: NoiseEvent)
+	mask(event)
 	for _, listener in listeners do
 		task.spawn(listener, event)
 	end

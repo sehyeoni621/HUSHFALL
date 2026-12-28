@@ -42,8 +42,9 @@
 ## 게임 개요
 - 디자인 시트: https://claude.ai/artifact/5h7YLPqjpfZoxcugGDnzW7 / 설계서: https://claude.ai/artifact/JzRHiWfnbeJQYF9Gu611Kb
 - 소리로만 사냥하는 눈먼 괴물 할로우모(Hollowmaw)를 피해 탈출하는 1~8인 공포 게임
+- 플레이어에게 보이는 글은 전부 `src/shared/Locale.luau` 에 한국어·영어를 함께 추가 (서버는 글 대신 항목 이름을 보냄, ProximityPrompt 는 ActionKey·ObjectKey 속성)
 - 모드: 탈출(Escape, AI 괴물·퓨즈 모아 발전기 → 탈출문) / 술래잡기(Hollow Tag, 무작위 1명이 괴물)
-- 맵 2종은 코드로 생성 (`WorldService` 글자 격자): Rustmill Works(보통), Ward 9(어려움). 난이도 수치는 `Config/Maps.luau`
+- 맵 2종: 폐공장 Factory(보통), 폐농장 Farm(어려움). 배치는 `server/MapData`(자동 생성, 직접 고치지 말 것)이고 `MapBuilder`가 파트로 만든다. 난이도 수치는 `Config/Maps.luau`
 - 괴물 모델은 코드로 생성 (`src/shared/MonsterModel.luau`, 파트+Motor6D), 애니메이션은 `MonsterAnimController`(절차적)
 - 소음은 서버가 실제 이동 속도·바닥 재질로 계산 (`NoiseService`). 클라이언트 값은 믿지 않음
 - IP 원칙: 특정 영화·드라마의 제목·괴물 생김새·설정을 쓰지 않음 (꽃잎처럼 벌어지는 머리, 귀 덮개 머리 금지)

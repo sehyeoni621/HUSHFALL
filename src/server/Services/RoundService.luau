@@ -6,6 +6,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Game = require(ReplicatedStorage.Shared.Config.Game)
+local Locale = require(ReplicatedStorage.Shared.Locale)
 local Maps = require(ReplicatedStorage.Shared.Config.Maps)
 local Monetization = require(ReplicatedStorage.Shared.Config.Monetization)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
@@ -41,11 +42,12 @@ local roundRemote: RemoteEvent
 local notifyRemote: RemoteEvent
 local effectRemote: RemoteEvent
 
-local function notify(player: Player?, text: string, color: Color3?)
+-- key 는 Shared/Locale 의 항목 이름. 번역은 받는 쪽 화면에서 한다
+local function notify(player: Player?, key: string, args: Locale.Args?, color: Color3?)
 	if player then
-		notifyRemote:FireClient(player, text, color)
+		notifyRemote:FireClient(player, key, args, color)
 	else
-		notifyRemote:FireAllClients(text, color)
+		notifyRemote:FireAllClients(key, args, color)
 	end
 end
 
@@ -82,19 +84,33 @@ local function tally(field: string, options: { string }): string
 	return best[math.random(1, #best)]
 end
 
+-- 투표 현황: "map:키"·"mode:키" → 투표한 사람들의 UserId
+local function voters(): { [string]: { number } }
+	local result: { [string]: { number } } = {}
+	for player, vote in votes do
+		for field, value in vote :: { [string]: string } do
+			local id = `{field}:{value}`
+			result[id] = result[id] or {}
+			table.insert(result[id], player.UserId)
+		end
+	end
+	return result
+end
+
 -- 클라이언트 HUD 용 상태 (플레이어별 역할·퓨즈 포함)
 local function publish(player: Player?)
+	local currentVoters = if phase == "Intermission" then voters() else nil
 	local function build(target: Player): { [string]: any }
 		local state: { [string]: any } = {
 			phase = phase,
 			timeLeft = math.max(0, math.floor(phaseEndsAt - os.clock())),
 			role = target:GetAttribute("Role") or "Lobby",
 			vote = votes[target],
+			voters = currentVoters,
 		}
 		local r = round
 		if r then
 			state.map = r.map.key
-			state.mapName = r.map.config.name
 			state.difficulty = r.map.config.difficulty
 			state.mode = r.mode
 			state.fusesInserted = r.fusesInserted
@@ -138,7 +154,7 @@ local function reward(player: Player, coins: number)
 		coins = math.floor(coins * 1.25)
 	end
 	DataService.addCoins(player, coins)
-	notify(player, `+{coins} coins`, Color3.fromRGB(255, 214, 120))
+	notify(player, "notify.coins", { count = coins }, Color3.fromRGB(255, 214, 120))
 end
 
 -- 잡힌 플레이어: Second Breath 가 남아 있으면 시작 지점에서 부활
@@ -156,7 +172,7 @@ local function tryRevive(player: Player): boolean
 	r.caught[player] = nil
 	setRole(player, "Survivor")
 	teleport(player, r.map.spawn)
-	notify(player, "Second Breath... you wake up at the start.", Color3.fromRGB(170, 230, 255))
+	notify(player, "notify.revived", nil, Color3.fromRGB(170, 230, 255))
 	publish(player)
 	return true
 end
@@ -178,7 +194,7 @@ local function onCaught(player: Player)
 	end
 	setRole(player, "Out")
 	effectRemote:FireClient(player, "Caught", if root then root.Position else Vector3.zero)
-	notify(nil, `{player.DisplayName} was taken.`, Color3.fromRGB(255, 110, 100))
+	notify(nil, "notify.taken", { player = player.DisplayName }, Color3.fromRGB(255, 110, 100))
 	task.delay(2.5, function()
 		if player:GetAttribute("Role") == "Out" and not tryRevive(player) then
 			teleport(player, WorldService.lobbySpawn())
@@ -204,6 +220,8 @@ function RoundService.spawnFuse(r: Round, position: Vector3)
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Pick up"
 	prompt.ObjectText = "Fuse"
+	prompt:SetAttribute("ActionKey", "prompt.pickup")
+	prompt:SetAttribute("ObjectKey", "prompt.fuse")
 	prompt.HoldDuration = 0.6
 	prompt.MaxActivationDistance = 8
 	prompt.RequiresLineOfSight = false
@@ -216,7 +234,7 @@ function RoundService.spawnFuse(r: Round, position: Vector3)
 		r.carried[player] = (r.carried[player] or 0) + 1
 		NoiseService.emit({ position = position, loudness = Game.Noise.pickup, source = player, kind = "pickup" })
 		effectRemote:FireClient(player, "FusePickup", position)
-		notify(player, "Fuse picked up. Bring it to the generator.", Color3.fromRGB(255, 214, 120))
+		notify(player, "notify.fusePicked", nil, Color3.fromRGB(255, 214, 120))
 		publish(nil)
 	end)
 	fuse.Parent = r.map.folder
@@ -234,7 +252,7 @@ local function openGate(r: Round)
 	-- 문이 열리는 소리는 맵 전체에 들린다
 	NoiseService.emit({ position = r.map.gate.Position, loudness = 400, source = nil, kind = "gate" })
 	effectRemote:FireAllClients("GateOpen", r.map.gate.Position)
-	notify(nil, "The gate is open. RUN.", Color3.fromRGB(200, 230, 255))
+	notify(nil, "notify.gateOpen", nil, Color3.fromRGB(200, 230, 255))
 end
 
 local function setupEscape(r: Round)
@@ -248,6 +266,8 @@ local function setupEscape(r: Round)
 	prompt.Name = "InsertPrompt"
 	prompt.ActionText = "Insert fuse"
 	prompt.ObjectText = "Generator"
+	prompt:SetAttribute("ActionKey", "prompt.insert")
+	prompt:SetAttribute("ObjectKey", "prompt.generator")
 	prompt.HoldDuration = 1.2
 	prompt.MaxActivationDistance = 9
 	prompt.RequiresLineOfSight = false
@@ -268,7 +288,12 @@ local function setupEscape(r: Round)
 			kind = "insert",
 		})
 		effectRemote:FireAllClients("FuseInsert", r.map.generator.Position)
-		notify(nil, `Fuse {r.fusesInserted}/{r.map.config.fusesRequired}`, Color3.fromRGB(255, 214, 120))
+		notify(
+			nil,
+			"notify.fuseInserted",
+			{ inserted = r.fusesInserted, required = r.map.config.fusesRequired },
+			Color3.fromRGB(255, 214, 120)
+		)
 		if r.fusesInserted >= r.map.config.fusesRequired then
 			openGate(r)
 		end
@@ -289,7 +314,7 @@ local function setupEscape(r: Round)
 				data.escapes += 1
 				DataService.markChanged(player)
 			end
-			notify(nil, `{player.DisplayName} escaped!`, Color3.fromRGB(170, 230, 255))
+			notify(nil, "notify.escaped", { player = player.DisplayName }, Color3.fromRGB(170, 230, 255))
 			teleport(player, WorldService.lobbySpawn())
 			publish(nil)
 		end
@@ -356,15 +381,15 @@ local function startRound(mapKey: string, mode: string)
 		end)
 		local monster = r.monsterPlayer :: Player
 		NoiseService.setTracked(monster, false)
-		notify(nil, `{monster.DisplayName} has become the Hollowmaw. Hide. Stay silent.`, Color3.fromRGB(255, 110, 100))
+		notify(nil, "notify.tagStart", { player = monster.DisplayName }, Color3.fromRGB(255, 110, 100))
 	else
 		phaseEndsAt = os.clock() + map.config.roundTime
 		setupEscape(r)
-		notify(
-			nil,
-			`{map.config.name} ({map.config.difficulty}). Find {map.config.fusesRequired} fuses. Make no sound.`,
-			Color3.fromRGB(230, 220, 210)
-		)
+		notify(nil, "notify.escapeStart", {
+			map = `@map.{map.key}.name`,
+			difficulty = `@difficulty.{map.config.difficulty}`,
+			count = map.config.fusesRequired,
+		}, Color3.fromRGB(230, 220, 210))
 	end
 	r.endsAt = phaseEndsAt
 	phase = "Playing"
@@ -390,12 +415,14 @@ local function endRound(reason: string)
 	phaseEndsAt = os.clock() + Game.RESULT_TIME
 	MonsterService.clear()
 
-	local title
+	local title: string
+	local titleArgs: Locale.Args? = nil
 	if r.mode == "Tag" then
 		local survivors = survivorsLeft(r)
 		local monster = r.monsterPlayer
 		if survivors > 0 then
-			title = `Survivors win! {survivors} made it.`
+			title = "result.survivorsWin"
+			titleArgs = { count = survivors }
 			for player in r.participants do
 				if player.Parent == Players and player:GetAttribute("Role") == "Survivor" then
 					reward(player, Game.Reward.survive)
@@ -406,7 +433,7 @@ local function endRound(reason: string)
 				end
 			end
 		else
-			title = "The Hollowmaw took everyone."
+			title = "result.monsterWins"
 		end
 		if monster and monster.Parent == Players then
 			reward(monster, r.monsterCatches * Game.Reward.tagMonsterPerCatch)
@@ -422,11 +449,12 @@ local function endRound(reason: string)
 			escapedCount += 1
 		end
 		if escapedCount > 0 then
-			title = `{escapedCount} escaped {r.map.config.name}.`
+			title = "result.escaped"
+			titleArgs = { count = escapedCount, map = `@map.{r.map.key}.name` }
 		elseif reason == "time" then
-			title = "Time ran out. The lights went dark."
+			title = "result.timeOut"
 		else
-			title = "No one escaped."
+			title = "result.nobody"
 		end
 	end
 
@@ -447,7 +475,7 @@ local function endRound(reason: string)
 	end
 	round = nil
 	WorldService.applyLighting(nil)
-	notify(nil, title, Color3.fromRGB(230, 220, 210))
+	notify(nil, title, titleArgs, Color3.fromRGB(230, 220, 210))
 	effectRemote:FireAllClients("RoundEnd", Vector3.zero)
 	publish(nil)
 end
@@ -507,6 +535,11 @@ function RoundService.init()
 		end
 	end)
 
+	local mapKeys = {}
+	for mapKey in Maps.List do
+		table.insert(mapKeys, mapKey)
+	end
+
 	-- 메인 루프
 	task.spawn(function()
 		while true do
@@ -521,11 +554,12 @@ function RoundService.init()
 				if #Players:GetPlayers() < Game.MIN_PLAYERS then
 					phase = "Waiting"
 				elseif os.clock() >= phaseEndsAt then
-					local mapKey = tally("map", { "Mill", "Ward" })
-					local mode = tally("mode", { "Escape", "Tag" })
-					if mode == "Tag" and #Players:GetPlayers() < Game.TAG_MIN_PLAYERS then
-						mode = "Escape"
-						notify(nil, "Hollow Tag needs 2+ players. Playing Escape.", nil)
+					local mapKey = tally("map", mapKeys)
+					-- 인원이 모자라면 술래잡기는 뽑지 않는다
+					local canTag = #Players:GetPlayers() >= Game.TAG_MIN_PLAYERS
+					local mode = tally("mode", if canTag then { "Escape", "Tag" } else { "Escape" })
+					if not canTag and voters()["mode:Tag"] then
+						notify(nil, "notify.tagNeedsPlayers", { count = Game.TAG_MIN_PLAYERS })
 					end
 					local ok, err = pcall(startRound, mapKey, mode)
 					if not ok then

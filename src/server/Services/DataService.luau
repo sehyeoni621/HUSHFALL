@@ -5,6 +5,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerScriptService = game:GetService("ServerScriptService")
 
+local Locale = require(ReplicatedStorage.Shared.Locale)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
 local ProfileStore = require(ServerScriptService.ServerPackages.ProfileStore)
 
@@ -18,6 +19,7 @@ export type PlayerData = {
 	bottles: number, -- 구매·적립한 유인 병 (판마다 기본 지급분을 먼저 씀)
 	revives: number, -- Second Breath 남은 횟수 (잡히면 자동 사용)
 	lightColor: string,
+	language: string, -- 직접 고른 언어 ("" 이면 Roblox 계정 언어를 따름)
 	purchaseStats: { totalRobux: number, firstPurchaseAt: number, purchases: number },
 	processedReceipts: { [string]: boolean },
 	receiptOrder: { string },
@@ -33,6 +35,7 @@ local DEFAULT_DATA: PlayerData = {
 	bottles = 0,
 	revives = 0,
 	lightColor = "Warm",
+	language = "",
 	purchaseStats = { totalRobux = 0, firstPurchaseAt = 0, purchases = 0 },
 	processedReceipts = {},
 	receiptOrder = {},
@@ -62,6 +65,7 @@ local function buildState(player: Player, data: PlayerData): { [string]: any }
 		bottles = data.bottles,
 		revives = data.revives,
 		lightColor = data.lightColor,
+		language = data.language,
 	}
 	for _, extend in stateExtenders do
 		extend(player, data, state)
@@ -213,6 +217,13 @@ function DataService.init()
 		local data = cache[player]
 		if data then
 			stateRemote:FireClient(player, buildState(player, data))
+		end
+	end)
+
+	Remotes.event("SetLanguage").OnServerEvent:Connect(function(player, language)
+		local data = cache[player]
+		if data and Locale.isLanguage(language) then
+			data.language = language
 		end
 	end)
 

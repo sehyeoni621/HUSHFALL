@@ -25,7 +25,7 @@ local correction: ColorCorrectionEffect
 local heartbeat: Sound?
 local flickering: { [BasePart]: number } = {}
 
-local function playSound(name: string, position: Vector3?, volume: number?): Sound?
+function FxController.playSound(name: string, position: Vector3?, volume: number?): Sound?
 	local id = Sounds[name]
 	if not id or id == 0 then
 		return nil
@@ -56,6 +56,8 @@ local function playSound(name: string, position: Vector3?, volume: number?): Sou
 	sound:Play()
 	return sound
 end
+
+local playSound = FxController.playSound
 
 local function nearestMonster(): (number, string?)
 	local character = player.Character
@@ -122,6 +124,11 @@ local function ping(position: Vector3, loudness: number)
 	end)
 end
 
+-- 화면을 까맣게 (잡아먹히는 장면의 끝). hold 초 뒤에 천천히 밝아진다
+function FxController.cutToBlack(hold: number)
+	flash(Color3.new(0, 0, 0), hold)
+end
+
 local function applyRole()
 	local role = player:GetAttribute("Role")
 	local camera = workspace.CurrentCamera
@@ -151,10 +158,12 @@ local function applyRole()
 	end
 end
 
-local function onEffect(kind: string, position: Vector3)
+local function onEffect(kind: string, position: Vector3, victim: Player?, monster: Model?)
 	if kind == "Caught" then
-		flash(Color3.fromRGB(40, 0, 0), 1.6)
-		playSound("Caught")
+		-- 괴물에게 잡힌 장면은 CatchSceneController 가 보여 준다. 여기는 괴물 없이 탈락한 경우만
+		if victim == player and not monster then
+			flash(Color3.fromRGB(40, 0, 0), 1.6)
+		end
 	elseif kind == "Chase" then
 		local distance = nearestMonster()
 		if distance < 90 then

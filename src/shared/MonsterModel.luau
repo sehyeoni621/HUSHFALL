@@ -1,14 +1,26 @@
 --!strict
--- 할로우모(Hollowmaw) 3D 모델: 파트 + Motor6D 리그를 코드로 생성
+-- 할로우모(Hollowmaw) 3D 모델: 사실적인 메시(HollowmawMesh.model.json, 뼈 리그)를 쓴다
+-- 메시가 없으면 예전 블록 모델(파트 + Motor6D)을 코드로 만든다. 뼈와 Motor6D 의 관절 이름은 같다
 -- 서버 AI 괴물과 술래잡기 괴물(플레이어 변신)이 같은 모델을 쓴다
--- 애니메이션은 클라이언트 MonsterAnimController 가 관절(Motor6D.Transform)을 직접 움직인다
+-- 애니메이션은 클라이언트 MonsterAnimController 가 관절(Bone / Motor6D 의 Transform)을 직접 움직인다
 --
 -- 좌표: Root 중심 기준, 괴물은 -Z 를 바라본다. Root 아래면이 HipHeight 높이에 뜬다
 local MonsterModel = {}
 
 MonsterModel.TAG = "Hollowmaw"
-MonsterModel.HIP_HEIGHT = 5
-MonsterModel.ROOT_SIZE = Vector3.new(4, 6, 4)
+MonsterModel.SCALE = 0.65 -- 괴물 크기. 아래 BASE 값과 관절 치수는 모두 축소 전 기준
+MonsterModel.BASE_HIP_HEIGHT = 5
+MonsterModel.BASE_ROOT_SIZE = Vector3.new(4, 6, 4)
+MonsterModel.HIP_HEIGHT = MonsterModel.BASE_HIP_HEIGHT * MonsterModel.SCALE
+MonsterModel.ROOT_SIZE = MonsterModel.BASE_ROOT_SIZE * MonsterModel.SCALE
+-- 머리가 앞으로 길게 나와 있어, 몸 전체(머리~등)의 한가운데가 Root 에 오도록 뼈대를 뒤로 옮긴다
+MonsterModel.BASE_BODY_BACK = 4.5
+-- 몸을 통째로 감싸는 원기둥 반지름. 벽은 이 안으로 못 들어온다 → 몸이 벽에 묻히지 않는다
+MonsterModel.BASE_BODY_RADIUS = 11
+MonsterModel.BODY_RADIUS = MonsterModel.BASE_BODY_RADIUS * MonsterModel.SCALE
+-- 원기둥은 맵(WORLD_GROUP)에만 막히고 플레이어는 밀지 않는다 (WorldService 가 그룹을 등록)
+MonsterModel.BODY_GROUP = "MonsterBody"
+MonsterModel.WORLD_GROUP = "World"
 
 local SKIN = Color3.fromRGB(74, 31, 27)
 local SHADE = Color3.fromRGB(42, 20, 17)
@@ -207,25 +219,36 @@ local function buildHead(model: Instance, neck: BasePart, neckSize: Vector3)
 	end
 end
 
--- withHumanoid: 서버 AI 괴물이면 true (Humanoid 로 길찾기·이동), 변신용이면 false
-function MonsterModel.build(withHumanoid: boolean): Model
-	local model = Instance.new("Model")
-	model.Name = "Hollowmaw"
-	model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic -- 관절이 한 번에 다 도착하도록
+-- 메시 모델을 Root 에 붙인다. 템플릿의 CFrame 은 Root 중심 기준으로 저장돼 있다
+-- 살(메시)은 뼈가 들어 있는 RootPart 에 Motor6D 로 이어야 뼈를 따라 움직인다 (용접하면 굳어 버린다)
+local function buildMesh(model: Model, root: BasePart, template: Instance)
+	local mesh = template:Clone()
+	local skeleton = mesh:FindFirstChild("RootPart") :: BasePart
+	local skeletonOffset = skeleton.CFrame
+	for _, part in mesh:GetChildren() do
+		if part:IsA("BasePart") then
+			local offset = part.CFrame
+			part.Parent = model
+			if part == skeleton then
+				attach(root, part, CFrame.new(0, 0, MonsterModel.BASE_BODY_BACK) * offset)
+			else
+				part.CFrame = root.CFrame * offset
+				local motor = Instance.new("Motor6D")
+				motor.Name = `{part.Name}Skin`
+				motor.Part0 = skeleton
+				motor.Part1 = part
+				motor.C0 = skeletonOffset:ToObjectSpace(offset)
+				motor.Parent = part
+			end
+		end
+	end
+	mesh:Destroy()
+end
 
-	local root = Instance.new("Part")
-	root.Name = "HumanoidRootPart"
-	root.Size = MonsterModel.ROOT_SIZE
-	root.Transparency = 1
-	root.CanCollide = withHumanoid
-	root.CanQuery = false
-	root.CanTouch = withHumanoid
-	root.Parent = model
-	model.PrimaryPart = root
-
+local function buildBlocks(model: Model, root: BasePart)
 	local pelvisSize = Vector3.new(3, 2, 2.6)
 	local pelvis = newPart("Pelvis", pelvisSize, SKIN, model)
-	joint("RootJoint", root, pelvis, CFrame.new(0, 1, 1.4))
+	joint("RootJoint", root, pelvis, CFrame.new(0, 1, 1.4 + MonsterModel.BASE_BODY_BACK))
 
 	-- 척추: 낫처럼 앞으로 굽는다
 	local spineSize = Vector3.new(2.6, 5, 2.3)
@@ -276,6 +299,49 @@ function MonsterModel.build(withHumanoid: boolean): Model
 	buildArm(model, chest, 1, false)
 	buildLeg(model, pelvis, -1)
 	buildLeg(model, pelvis, 1)
+end
+
+-- 벽 충돌용 원기둥. 어느 쪽으로 돌아도 모양이 같아서 제자리에서 돌 때도 벽에 끼지 않는다
+local function addBumper(model: Model, root: BasePart)
+	local bumper = newPart(
+		"Bumper",
+		Vector3.new(12.5, MonsterModel.BASE_BODY_RADIUS * 2, MonsterModel.BASE_BODY_RADIUS * 2),
+		SKIN,
+		model
+	) :: Part
+	bumper.Shape = Enum.PartType.Cylinder
+	bumper.Transparency = 1
+	bumper.CastShadow = false
+	bumper.CanCollide = true
+	bumper.CollisionGroup = MonsterModel.BODY_GROUP
+	bumper.CustomPhysicalProperties = PhysicalProperties.new(0.01, 0, 0, 100, 100) -- 벽을 따라 미끄러지게
+	attach(root, bumper, CFrame.new(0, -0.25, 0) * CFrame.Angles(0, 0, rad(90)))
+end
+
+-- withHumanoid: 서버 AI 괴물이면 true (Humanoid 로 길찾기·이동), 변신용이면 false
+function MonsterModel.build(withHumanoid: boolean): Model
+	local model = Instance.new("Model")
+	model.Name = "Hollowmaw"
+	model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic -- 관절이 한 번에 다 도착하도록
+
+	local root = Instance.new("Part")
+	root.Name = "HumanoidRootPart"
+	root.Size = MonsterModel.BASE_ROOT_SIZE
+	root.Transparency = 1
+	root.CanCollide = withHumanoid
+	root.CanQuery = false
+	root.CanTouch = withHumanoid
+	root.Parent = model
+	model.PrimaryPart = root
+
+	local template = script.Parent:FindFirstChild("HollowmawMesh")
+	if template then
+		buildMesh(model, root, template)
+	else
+		buildBlocks(model, root)
+	end
+	addBumper(model, root)
+	model:ScaleTo(MonsterModel.SCALE)
 
 	if withHumanoid then
 		local humanoid = Instance.new("Humanoid")

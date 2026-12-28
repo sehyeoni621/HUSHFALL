@@ -16,7 +16,7 @@ local TagService = {}
 local monsterPlayer: Player? = nil
 local active = false
 local lastCatch = 0
-local catchCallback: ((Player, Player) -> ())? = nil
+local catchCallback: ((Player, Model?) -> ())? = nil
 local pingRemote: RemoteEvent
 local effectRemote: RemoteEvent
 local morph: Model? = nil
@@ -52,7 +52,7 @@ local function applyMorph(player: Player)
 	for _, part in model:GetDescendants() do
 		if part:IsA("BasePart") then
 			part.Massless = true
-			part.CanCollide = false
+			part.CanCollide = part.Name == "Bumper" -- 벽에 막히는 원기둥만 남긴다
 		end
 	end
 	model.Parent = character
@@ -73,7 +73,7 @@ function TagService.monster(): Player?
 end
 
 -- players: 이번 판 참가자 전원. 반환: 괴물이 된 플레이어
-function TagService.start(players: { Player }, onCatch: (Player, Player) -> ()): Player
+function TagService.start(players: { Player }, onCatch: (Player, Model?) -> ()): Player
 	active = true
 	catchCallback = onCatch
 	local chosen = players[math.random(1, #players)]
@@ -106,10 +106,10 @@ function TagService.start(players: { Player }, onCatch: (Player, Player) -> ()):
 			end
 			local moving = monsterRoot.AssemblyLinearVelocity.Magnitude > 2
 			local now = os.clock()
-			if now - lastCatch > 0.8 then
+			if now - lastCatch > Game.CatchScene.length then
 				setMorphState(if moving then "Chase" else "Wander", if moving then 2 else 0)
 			end
-			if now - lastCatch < Game.Tag.catchCooldown or hum.WalkSpeed == 0 then
+			if now - lastCatch < Game.CatchScene.length + Game.Tag.catchCooldown or hum.WalkSpeed == 0 then
 				continue
 			end
 			for _, player in Players:GetPlayers() do
@@ -119,11 +119,22 @@ function TagService.start(players: { Player }, onCatch: (Player, Player) -> ()):
 				local root = rootOf(player)
 				if root and (root.Position - monsterRoot.Position).Magnitude <= Game.Tag.catchRange then
 					lastCatch = now
-					setMorphState("Attack", 3)
+					-- 잡아먹는 동안은 희생자를 보고 멈춰 선다
+					local target = Vector3.new(root.Position.X, monsterRoot.Position.Y, root.Position.Z)
+					if (target - monsterRoot.Position).Magnitude > 0.5 then
+						monsterRoot.CFrame = CFrame.lookAt(monsterRoot.Position, target)
+					end
+					hum.WalkSpeed = 0
+					task.delay(Game.CatchScene.length, function()
+						if active and monsterPlayer == chosen then
+							hum.WalkSpeed = Game.Tag.monsterSpeed
+						end
+					end)
+					setMorphState("Eat", 3)
 					effectRemote:FireAllClients("AttackWarn", monsterRoot.Position)
 					local callback = catchCallback
 					if callback then
-						callback(player, chosen)
+						callback(player, morph)
 					end
 					break
 				end

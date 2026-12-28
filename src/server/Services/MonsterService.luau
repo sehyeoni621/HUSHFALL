@@ -25,12 +25,16 @@ type Monster = {
 	waypointIndex: number,
 	pathGoal: Vector3?,
 	pathAt: number,
+	pauseAt: number, -- 배회 중 다음에 멈춰 설 때
+	pauseUntil: number,
 }
 
 local MonsterService = {}
 
 local TICK = 0.15
-local BUMP_RANGE = 4 -- 소리와 상관없이 몸이 닿으면 잡힘
+-- 목표가 벽 구석이면 몸이 커서 이만큼까지만 다가갈 수 있다 (구석까지의 대각선 거리)
+local ARRIVE_RANGE = MonsterModel.BODY_RADIUS * 1.27
+local BUMP_RANGE = 4.6 -- 소리와 상관없이 몸이 닿으면 잡힘
 local monsters: { Monster } = {}
 local active = false
 local currentMap: WorldService.MapInfo? = nil
@@ -45,7 +49,7 @@ local function setState(monster: Monster, state: string)
 	monster.stateAt = os.clock()
 	local mouth = if state == "Chase"
 		then 2
-		elseif state == "AttackWarn" or state == "Attack" then 3
+		elseif state == "AttackWarn" or state == "Attack" or state == "Eat" then 3
 		elseif state == "Listen" or state == "Search" then 1
 		else 0
 	monster.model:SetAttribute("State", state)
@@ -63,6 +67,10 @@ local function setState(monster: Monster, state: string)
 		monster.humanoid:MoveTo(monster.root.Position)
 	end
 	if state == "Chase" then
+		-- 길 계산을 기다리지 않고 소리 난 쪽으로 바로 튀어 나간다
+		if monster.target then
+			monster.humanoid:MoveTo(monster.target)
+		end
 		effectRemote:FireAllClients("Chase", monster.root.Position)
 	end
 end
@@ -99,8 +107,8 @@ local function moveToward(monster: Monster, goal: Vector3, repathEvery: number):
 		monster.pathGoal = goal
 		monster.pathAt = now
 		local path = PathfindingService:CreatePath({
-			AgentRadius = 3,
-			AgentHeight = 11,
+			AgentRadius = math.round(MonsterModel.BODY_RADIUS),
+			AgentHeight = 9.5,
 			AgentCanJump = false,
 			WaypointSpacing = 6,
 		})
@@ -127,7 +135,7 @@ local function moveToward(monster: Monster, goal: Vector3, repathEvery: number):
 		end
 	end
 	local flatGoal = Vector3.new(goal.X, monster.root.Position.Y, goal.Z)
-	return (flatGoal - monster.root.Position).Magnitude < 7
+	return (flatGoal - monster.root.Position).Magnitude < ARRIVE_RANGE
 end
 
 local function hear(monster: Monster, position: Vector3)
@@ -158,16 +166,21 @@ local function attack(monster: Monster, player: Player)
 	end
 	setState(monster, "Attack")
 	local root = rootOf(player)
+	local caught = false
 	if
 		root
 		and player:GetAttribute("Role") == "Survivor"
 		and (root.Position - monster.root.Position).Magnitude <= Game.Monster.attackRange + 3
 	then
 		if catchCallback then
+			caught = true
+			face(monster, root.Position)
+			setState(monster, "Eat")
 			catchCallback(player, monster.model)
 		end
 	end
-	task.wait(0.6)
+	task.wait(if caught then Game.CatchScene.length else 0.6)
+	monster.lastAttack = os.clock()
 	if active and monster.model.Parent then
 		setState(monster, "Search")
 	end
@@ -210,7 +223,7 @@ local function think(monster: Monster)
 	local now = os.clock()
 	local elapsed = now - monster.stateAt
 	local state = monster.state
-	if state == "AttackWarn" or state == "Attack" then
+	if state == "AttackWarn" or state == "Attack" or state == "Eat" then
 		return
 	end
 	if tryCatch(monster) then
@@ -221,6 +234,15 @@ local function think(monster: Monster)
 			setState(monster, "Wander")
 		end
 	elseif state == "Wander" then
+		-- 가끔 우뚝 멈춰 섰다가 다시 걷는다
+		if now >= monster.pauseAt then
+			monster.pauseUntil = now + 0.6 + math.random() * 0.6
+			monster.pauseAt = monster.pauseUntil + 3 + math.random() * 4
+			monster.humanoid:MoveTo(monster.root.Position)
+		end
+		if now < monster.pauseUntil then
+			return
+		end
 		if not monster.target or moveToward(monster, monster.target, 4) or elapsed > 25 then
 			monster.target = randomPatrol(monster)
 			monster.stateAt = now
@@ -282,6 +304,8 @@ function MonsterService.spawn(map: WorldService.MapInfo, count: number, onCatch:
 			waypointIndex = 1,
 			pathGoal = nil,
 			pathAt = 0,
+			pauseAt = os.clock() + 4,
+			pauseUntil = 0,
 		}
 		setState(monster, "Idle")
 		table.insert(monsters, monster)
